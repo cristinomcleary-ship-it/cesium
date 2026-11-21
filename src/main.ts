@@ -59,6 +59,8 @@ import { SubsurfaceTools, subsurfacePanelHtml } from "./subsurfaceTools";
 import { SurfaceEditController } from "./surfaceEditController";
 import { SceneEffectsCoordinator } from "./sceneEffectsCoordinator";
 import { EngineeringComponentsController } from "./engineeringComponents/controller";
+import { ConstructionProgressController } from './constructionProgress/controller';
+import { EngineeringHologramController } from './engineeringHologram/controller';
 import { ModelContactOcclusionController } from './modelContactOcclusion/controller';
 import { FoundationPitMonitoring, foundationPitMonitoringPanelHtml } from "./foundationPitMonitoring";
 import { ThreeDReport, threeDReportPanelHtml, threeDReportStageHtml } from "./threeDReport";
@@ -102,6 +104,8 @@ import { prepareWorkbenchLeave } from './workbenchNavigation';
 let temporaryWorks: TemporaryWorksPanel | undefined;
 let surfaceEdits: SurfaceEditController | undefined;
 let engineeringComponents: EngineeringComponentsController | undefined;
+let constructionProgress: ConstructionProgressController | undefined;
+let engineeringHologram: EngineeringHologramController | undefined;
 let modelContactOcclusion: ModelContactOcclusionController | undefined;
 let sceneDisplayPanel: SceneDisplayPanel | undefined;
 let functionCenters: FunctionCentersController | undefined;
@@ -1130,7 +1134,7 @@ window.addEventListener("keydown", event => {
 function beginModelEditing(item: ImportRecord): void {
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) { toast('请等待摄影位置保存完成。', true); return; }
   surfaceEdits?.close();
-  engineeringComponents?.close();
+  engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close();
   if (modelLoadBusy || videoModelOverlay?.active || !isImportAllowed(item) || item.kind !== "Model") return;
   if (!isImportDisplayed(item)) { toast("请先显示模型，再调整位置", true); return; }
   modelAppearancePanel.close();
@@ -1152,7 +1156,7 @@ function beginPhotogrammetryEditing(item: ImportRecord): void {
   if (modelLoadBusy || modelPlacementPending || photogrammetryEditor?.busy) { toast('请先完成当前模型操作。', true); return; }
   if (temporaryWorks?.close() === false) return;
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) return;
-  surfaceEdits?.close(); engineeringComponents?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
+  surfaceEdits?.close(); engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
   // AR may own a temporary matrix. Recover the map matrix before taking the edit snapshot.
   videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
   photogrammetryEditContext = getPhotogrammetryContextKey();
@@ -1821,6 +1825,40 @@ try {
   onPageDispose(() => { unregister(); controller.dispose(); entry.remove(); });
   if (import.meta.env.DEV) Object.assign(window, { __engineeringComponents: controller, __modelContactOcclusion: contact });
 } catch (error) { console.error('[Engineering components] Initialization failed without modifying the existing scene', error); }
+
+// New engineering business views share verified identities; old controllers retain scene ownership.
+if (engineeringComponents) try {
+  const engineering = engineeringComponents;
+  const progress = new ConstructionProgressController({ viewer, engineering, toast,
+    openEngineering: () => engineering.open(),
+    openHologram: () => { progress.panel.close(); engineering.setBusinessPicking(false); engineeringHologram?.open(); },
+    changed: () => engineeringHologram?.synchronize(),
+  });
+  constructionProgress = progress;
+  const hologram = new EngineeringHologramController({ viewer, getBinding: () => progress.businessContext, toast });
+  engineeringHologram = hologram;
+  const unregisterProgress = sceneEffectsCoordinator.register('construction-progress', () => progress.suspendExternalSceneEffects());
+  const unregisterHologram = sceneEffectsCoordinator.register('engineering-hologram', () => hologram.suspendExternalSceneEffects());
+  const progressEntry = document.createElement('button'); progressEntry.type = 'button'; progressEntry.id = 'openConstructionProgress'; progressEntry.textContent = '施工进度';
+  const hologramEntry = document.createElement('button'); hologramEntry.type = 'button'; hologramEntry.id = 'openEngineeringHologram'; hologramEntry.textContent = '结构全息';
+  document.querySelector('.map-controls')?.insertBefore(progressEntry, $('#openSubsurfacePanel'));
+  document.querySelector('.map-controls')?.insertBefore(hologramEntry, $('#openSubsurfacePanel'));
+  const open = (kind: 'progress' | 'hologram') => { void ensureManagementWorkspace().then(() => {
+    if (!finishPhotogrammetryPreview()) return;
+    surfaceEdits?.close(); $('#subsurfacePanel').classList.add('hidden'); engineering.close();
+    if (kind === 'progress') { hologram.panel.element.hidden = true; progress.open(); } else { progress.panel.close(); hologram.open(); }
+  }).catch(error => toast(error instanceof Error ? error.message : String(error), true)); };
+  progressEntry.addEventListener('click', () => open('progress')); hologramEntry.addEventListener('click', () => open('hologram'));
+  const close = () => { progress.close(); hologram.close(); };
+  document.querySelector('.tabs')?.addEventListener('click', close);
+  $('#openSubsurfacePanel').addEventListener('click', close); document.getElementById('openSurfaceEdit')?.addEventListener('click', close);
+  onPageDispose(() => { unregisterHologram(); unregisterProgress(); hologram.dispose(); progress.dispose(); progressEntry.remove(); hologramEntry.remove(); });
+  if (import.meta.env.DEV) Object.assign(window, { __constructionProgress: progress, __engineeringHologram: hologram });
+} catch (error) {
+  engineeringHologram?.dispose(); constructionProgress?.dispose(); engineeringHologram = undefined; constructionProgress = undefined;
+  console.error('[Engineering business] Initialization failed; existing platform remains available', error);
+}
+
 
 try {
   sandTableFacilities = new SandTableFacilities(viewer, {
@@ -3610,7 +3648,7 @@ function setWorkbenchMachineryPanelOpen(open: boolean): void {
   const cancelMarkup = document.querySelector<HTMLButtonElement>('#markupCancelDrawing');
   if (cancelMarkup && !cancelMarkup.disabled) throw new Error('请先完成或取消当前标绘，再打开施工机械。');
   surfaceEdits?.close();
-  engineeringComponents?.close();
+  engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close();
   digitalTwinOverview.close(); electronicSandTable?.stopTour();
   sandTablePresentation?.deactivate(); sandTableFacilities?.deactivate();
   videoModelOverlay?.setPanelActive(false);
@@ -3651,7 +3689,7 @@ function canLeaveWorkbench(target?: string): boolean {
     closeTemporaryWorks: () => temporaryWorks?.close() ?? true,
     notify: message => toast(message, true),
   });
-  if (allowed) { surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
+  if (allowed) { surfaceEdits?.close(); engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close(); photogrammetryEditor?.cancel(); }
   return allowed;
 }
 
@@ -3704,6 +3742,7 @@ function scheduleSceneDisplay(): void {
   getSceneLibraryContextKey();
   modelContactOcclusion?.synchronize();
   engineeringComponents?.synchronize();
+  constructionProgress?.synchronize(); engineeringHologram?.synchronize();
   if (!sceneDisplayReady) return;
   // Release the old project's new effects immediately, before the display-list rAF.
   const state = managementWorkspace?.getWorkbenchMachineryState();
@@ -3715,6 +3754,7 @@ function scheduleSceneDisplay(): void {
 function syncSceneDisplay(): void {
   modelContactOcclusion?.synchronize();
   engineeringComponents?.synchronize();
+  constructionProgress?.synchronize(); engineeringHologram?.synchronize();
   if (!sceneDisplayPanel) return;
   const state = managementWorkspace?.getWorkbenchMachineryState();
   const items: SceneDisplayItem[] = [];

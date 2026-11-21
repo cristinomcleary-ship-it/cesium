@@ -1,3 +1,7 @@
+import { createEngineeringProgressStore } from './engineeringProgress/store.ts';
+import { createEngineeringModelRegistry } from './engineeringProgress/modelRegistry.ts';
+import { handleEngineeringProgressRequest } from './engineeringProgress/http.ts';
+import type { EngineeringAssetsOptions } from './engineeringComponentsAssets.ts';
 import { fieldObjectReferences, validateWorkflowFile, workflowCategory } from "./management/railwayWorkflow.ts";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
@@ -23,7 +27,7 @@ import { PositioningGateway, loadPositioningGatewayConfig, validatePositioningGa
 import { createMachineryTelemetryGateway, validateMachineryTelemetryFrame, type MachineryTelemetryConfig } from "./management/machineryTelemetryGateway.ts";
 import { BufferedUploadBudget, LoginAttemptBudget, type UploadBudgetOptions } from "./management/requestBudgets.ts";
 export { ManagementError } from "./management/domain.ts";
-export type ManagementStoreOptions={cookieSecure?:boolean;uploadBudget?:UploadBudgetOptions;removeOwnedFile?:(path:string)=>void;dataDir?:string;projectId?:string;projectName?:string;libraryDataDir?:string;spatialDataDir?:string;modelRegistry?:ModelRegistryEntry[]|(()=>Promise<ModelRegistryEntry[]>);localCompatibility?:boolean;now?:()=>string;positioningConfig?:PositioningGatewayConfig;machineryTelemetryConfig?:MachineryTelemetryConfig;
+export type ManagementStoreOptions={engineeringProgress?:{assets?:EngineeringAssetsOptions;snapshotIntervalMs?:number};cookieSecure?:boolean;uploadBudget?:UploadBudgetOptions;removeOwnedFile?:(path:string)=>void;dataDir?:string;projectId?:string;projectName?:string;libraryDataDir?:string;spatialDataDir?:string;modelRegistry?:ModelRegistryEntry[]|(()=>Promise<ModelRegistryEntry[]>);localCompatibility?:boolean;now?:()=>string;positioningConfig?:PositioningGatewayConfig;machineryTelemetryConfig?:MachineryTelemetryConfig;
  resolveSpatialReference?:(projectId:string,objectId:string)=>unknown|Promise<unknown>;
  resolveLibraryEvidence?:(projectId:string,recordId:string,fileKey:string)=>LibraryEvidence|undefined|Promise<LibraryEvidence|undefined>};
 type DbRow={data:string};
@@ -256,6 +260,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    if(!committed)for(const path of [tmp,destination])if(path){try{unlinkSync(path);}catch{/* Preserve the upload or authorization error. */}}
   }
  }
+ const engineeringProgress=createEngineeringProgressStore({directory:root,now,snapshotIntervalMs:options.engineeringProgress?.snapshotIntervalMs,registry:createEngineeringModelRegistry({...options.engineeringProgress?.assets,directory:options.engineeringProgress?.assets?.directory??process.env.CESIUM_ENGINEERING_ASSETS_DIR,libraryRoot,libraryProjectId:legacyProjectId})});
  async function middleware(req:IncomingMessage,res:ServerResponse,next:()=>void){
   let url:URL;try{url=new URL(req.url||"/","http://localhost");}catch{next();return;}if(url.pathname==="/__safety/events"){try{sameOrigin(req);const actor=authenticate(req,legacyProjectId);await eventBridge.middleware(req,res,actor);}catch(e){errorOutput(res,e);}return;}if(!url.pathname.startsWith(MANAGEMENT_API+"/")&&url.pathname!==MANAGEMENT_API){next();return;}
   let responseActor:Actor|undefined;
@@ -294,6 +299,10 @@ export function createManagementStore(options:ManagementStoreOptions={}){
     const result=await command(input,actor);if(bootstrap){const logged=login(String(input.payload.username),String(input.payload.password),input.projectId);cookie(res,logged.token);result.session=publicSession(logged.actor);}output(res,200,result);return;
    }
    const actor=authenticate(req,projectId);responseActor=actor;
+   if(url.pathname.startsWith(MANAGEMENT_API+'/engineering-progress/')){
+    if(req.method!=='GET')requestMarker(req);
+    output(res,200,await handleEngineeringProgressRequest(engineeringProgress,url,req,{projectId,actor,fresh:()=>authenticate(req,projectId),project:()=>getProject(projectId),serialize:<T>(task:()=>T|Promise<T>):Promise<T>=>{const result=queue.catch(()=>undefined).then(task);queue=result;return result;}}));return;
+   }
    if(url.pathname===MANAGEMENT_API+"/machinery-telemetry"){
     if(req.method!=="GET")throw new ManagementError(405,"METHOD_NOT_ALLOWED","机械回传接口仅支持GET和POST");
     allow(actor,"read");allow(actor,"models");
@@ -322,7 +331,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    throw new ManagementError(404,"ENDPOINT_NOT_FOUND","管理接口不存在");
   }catch(e){errorOutput(res,e,responseActor);}
  }
- return {middleware,accessMiddleware,command,load:snapshot,metrics,authenticate,localActor,root,close:()=>{if(!closed){closed=true;failedLogins.clear();db.close();}}};
+ return {middleware,accessMiddleware,command,load:snapshot,metrics,authenticate,localActor,root,close:()=>{if(!closed){closed=true;failedLogins.clear();engineeringProgress.close();db.close();}}};
 }
 export function managementPlugin(options:ManagementStoreOptions={}):Plugin{
  const attach=(server:{middlewares:{use:(handler:ReturnType<typeof createManagementStore>["middleware"])=>void};httpServer?:{once:(event:string,callback:()=>void)=>void}|null})=>{const store=createManagementStore(options);server.middlewares.use(store.accessMiddleware);server.middlewares.use(store.middleware);server.httpServer?.once("close",()=>store.close());};
