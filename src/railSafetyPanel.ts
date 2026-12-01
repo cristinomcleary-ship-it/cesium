@@ -30,7 +30,6 @@ export type RailSafetyPanelContext = {
   canEdit: boolean; canView: boolean; active: boolean;
   canViewDocuments?: boolean;
   canEditDocuments?: boolean;
-  canCreateTask?: boolean;
   canReportRisk?: boolean;
   issues?: readonly ManagementRecord[];
   allocations?: readonly ManagementRecord[];
@@ -42,7 +41,7 @@ export type RailSafetyPanelOptions = {
   save: (id: string, name: string, definition: RailSafetyDefinition, revision?: number, taskId?: string) => Promise<void>;
   remove: (id: string, revision: number) => Promise<void>;
   editMachinery: (resourceId: string) => void;
-  openTasks?: (taskId?: string) => void;
+  openTasks?: (taskId: string) => void;
   openIssue?: (issueId: string) => void;
   reportRisk?: (payload: RailSafetyRiskReportPayload) => Promise<void>;
   pickPosition?: (position: Cartesian2) => MachineryPlacementPick | undefined;
@@ -520,9 +519,9 @@ export class RailSafetyPanel {
       exportCsv: () => this.exportTaskCsv(),
     });
   }
-  private navigateTask(taskId?: string) {
+  private navigateTask(taskId: string) {
     if (!this.options.openTasks || this.busy) return;
-    this.requestDiscard(() => { this.closeNow(); this.options.openTasks?.(taskId); }, "打开任务管理会关闭当前面板，请先保存配置，或放弃草稿后继续。");
+    this.requestDiscard(() => { this.closeNow(); this.options.openTasks?.(taskId); }, "打开任务详情会关闭当前面板，请先保存配置，或放弃草稿后继续。");
   }
   private navigateIssue(issueId: string) {
     if (!this.options.openIssue || this.busy || !this.context.issues?.some(issue => issue.id === issueId)) return;
@@ -746,8 +745,7 @@ export class RailSafetyPanel {
     task.value = draft.taskId || ""; taskLabel.append(task); taskSection.append(taskLabel);
     taskSection.append(element("p", "rs-help", "保存后可在任务总览查看机械、人员、限界及待配置项。机械只能选用共用或同任务限界；关联任务不会自动选限界或更新进度。潜在侵限可单独登记处置。"));
     if (!tasks.length) {
-      taskSection.append(element("p", "rs-warning", "当前项目暂无可见施工任务，可先不关联并保存。任务在“项目统筹平台 → 计划进度 → 任务”中创建。"));
-      if (!this.context.canCreateTask) taskSection.append(element("p", "rs-help", "新建任务需要计划进度编辑权限，请联系项目管理员或计划人员。"));
+      taskSection.append(element("p", "rs-warning", "当前项目暂无可见施工任务，可先不关联并保存。"));
     }
     form.append(taskSection);
     if (definition.kind === "machine") this.renderMachine(form, definition);
@@ -788,7 +786,6 @@ export class RailSafetyPanel {
       }
     }
     container.append(form);
-    if (!tasks.length && this.options.openTasks) container.append(this.actionButton("open-tasks", this.context.canCreateTask ? "前往任务管理创建" : "查看任务管理"));
     if (definition.kind !== "machine") this.renderVertices();
     if (definition.kind === "guard" && definition.workArea) this.renderVertices("workArea");
     this.controls();
@@ -1461,7 +1458,6 @@ export class RailSafetyPanel {
       if (this.context.canView && this.context.active && saved?.definition.kind === "guard" && saved.definition.workArea?.deviceId) { this.positioning.removeSample(this.context.projectId, saved.definition.workArea.deviceId, "simulated"); this.refreshPositioning(); this.message("模拟样本已清除，等待新的定位数据。"); }
       return;
     }
-    if (action === "open-tasks" && this.options.openTasks) { this.navigateTask(); return; }
     if (action === "choose-limits") { this.setObjectSection("configuration"); const group = this.root.querySelector<HTMLElement>('[data-role="limit-selection"]'); group?.scrollIntoView({ block: "start", behavior: "smooth" }); (group?.querySelector<HTMLInputElement>('input:not(:disabled)') ?? group)?.focus(); return; }
     if (action === "manage-limits") { this.requestDiscard(() => { this.tab = "limit"; this.select(this.records().find(record => record.definition.kind === "limit")?.id || ""); }, "管理限界会切换当前机械，请先保存配置，或放弃当前草稿后继续。"); return; }
     if (action.startsWith("tab-")) { const tab = action.slice(4) as Tab; this.requestDiscard(() => { this.tab = tab; this.displayTab = tab === "limit" ? "limits" : tab === "guard" ? "guards" : "envelopes"; this.select(tab === "machine" ? this.resources()[0]?.id || "" : this.records().find(record => record.definition.kind === tab)?.id || ""); }, "切换分类会放弃当前未保存修改。"); return; }

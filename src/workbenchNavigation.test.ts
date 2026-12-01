@@ -4,12 +4,12 @@ import { prepareWorkbenchLeave, type WorkbenchNavigationState } from './workbenc
 
 function fixture(overrides: Partial<WorkbenchNavigationState> = {}) {
   let closes = 0; const notices: string[] = [];
-  return { state: { modelBusy: false, markupPicking: false, pitPicking: false,
+  return { state: { modelBusy: false, markupPicking: false,
     closeTemporaryWorks: () => { closes++; return true; }, notify: text => notices.push(text), ...overrides } as WorkbenchNavigationState,
     notices, closes: () => closes };
 }
 test('blocked placement/drawing never discards another editor or starts navigation', () => {
-  for (const key of ['modelBusy', 'markupPicking', 'pitPicking'] as const) {
+  for (const key of ['modelBusy', 'markupPicking'] as const) {
     const f = fixture({ [key]: true });
     assert.equal(prepareWorkbenchLeave('cad', f.state), false);
     assert.equal(f.closes(), 0); assert.equal(f.notices.length, 1);
@@ -22,7 +22,7 @@ test('cancelled temporary draft navigation remains cancelled and current editor 
   assert.equal(prepareWorkbenchLeave('temporary-works', f.state), true);
 });
 test('the active gesture can return to its own editor while completed gestures allow leaving', () => {
-  for (const [key, tab] of [['modelBusy', 'models'], ['markupPicking', 'markup'], ['pitPicking', 'monitoring']] as const) {
+  for (const [key, tab] of [['modelBusy', 'models'], ['markupPicking', 'markup']] as const) {
     const f = fixture({ [key]: true });
     assert.equal(prepareWorkbenchLeave(tab, f.state), true);
   }

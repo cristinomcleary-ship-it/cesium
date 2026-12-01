@@ -8,9 +8,9 @@ const directory = await mkdtemp(`${process.cwd()}/.business-delete-test-`);
 const originalFetch = globalThis.fetch;
 const originalStorage = globalThis.localStorage;
 try {
-  await build({ stdin: { contents: 'export { ManagementWorkspace } from "./src/managementWorkspace.ts"; export { MarkupTools } from "./src/markupTools.ts"; export { FoundationPitMonitoring } from "./src/foundationPitMonitoring.ts"; export { MACHINERY_PARAMETER_DEFAULTS } from "./src/machineryValidation.ts";', resolveDir: process.cwd(), loader: 'ts' },
+  await build({ stdin: { contents: 'export { ManagementWorkspace } from "./src/managementWorkspace.ts"; export { MarkupTools } from "./src/markupTools.ts"; export { MACHINERY_PARAMETER_DEFAULTS } from "./src/machineryValidation.ts";', resolveDir: process.cwd(), loader: 'ts' },
     outfile: `${directory}/fixture.mjs`, bundle: true, platform: 'node', format: 'esm', packages: 'external', loader: { '.css': 'empty' } });
-  const { ManagementWorkspace, MarkupTools, FoundationPitMonitoring, MACHINERY_PARAMETER_DEFAULTS } = await import(pathToFileURL(`${directory}/fixture.mjs`).href);
+  const { ManagementWorkspace, MarkupTools, MACHINERY_PARAMETER_DEFAULTS } = await import(pathToFileURL(`${directory}/fixture.mjs`).href);
   const storage = new Map();
   let failStorage = false;
   globalThis.localStorage = { setItem(key, value) { if (failStorage) throw new Error('quota'); storage.set(key, value); }, getItem: key => storage.get(key) ?? null };
@@ -25,9 +25,15 @@ try {
     globalThis.fetch = async (_url, options) => {
       const command = JSON.parse(options.body); calls.push(command);
       const next = structuredClone(owner.data);
-      if (command.type === 'machinery.remove') delete next.collections.resources.find(item => item.id === command.id).machinery;
+      if (command.type === 'machinery.delete') {
+        const resource = next.collections.resources.find(item => item.id === command.id);
+        resource.status = 'deleted';
+        resource.deletedAt = '2026-12-01T00:00:00Z';
+        delete resource.machinery;
+      }
       else if (command.type === 'railSafety.remove') next.collections.railSafety.find(item => item.id === command.id).status = 'deleted';
-      else next.collections.railSafety.find(item => item.id === command.id).definition = command.payload.definition;
+      else if (command.type === 'railSafety.save') next.collections.railSafety.find(item => item.id === command.id).definition = command.payload.definition;
+      else assert.fail('Unexpected display-directory command: ' + command.type);
       return new Response(JSON.stringify(next), { status: 200 });
     };
     return { owner, calls, data };
@@ -40,11 +46,12 @@ try {
     const remove = owner.getDisplayObjectRemoval('machine', 'machine');
     assert.ok(remove);
     await remove.remove();
-    assert.equal(calls[0].type, 'machinery.remove'); assert.equal(calls[0].expectedRevision, 2);
-    assert.equal(owner.getWorkbenchMachineryState().records.length, 0, 'unbound model leaves the display directory');
+    assert.equal(calls[0].type, 'machinery.delete'); assert.equal(calls[0].expectedRevision, 2);
+    assert.equal(owner.getWorkbenchMachineryState().resources.length, 0, 'retired equipment leaves the display directory');
     assert.deepEqual(owner.getWorkbenchDisplayObjects(), [{ id: 'guard', kind: 'personnel' }], 'derived envelope row leaves with its model');
     assert.deepEqual(owner.data.collections.resources[0].qualificationEvidenceIds, ['certificate'], 'resource business data survives');
-    assert.equal(owner.data.collections.railSafety.length, 2, 'no cascade into rail definitions');
+    assert.deepEqual(owner.data.collections.railSafety.map(item => [item.id, item.status]),
+      [['limit', 'active'], ['guard', 'active']], 'shared limit and guard records stay active');
   }
   {
     const { owner, calls, data } = workspace();
@@ -86,24 +93,7 @@ try {
     failStorage = false; assert.deepEqual(owner.records, before); assert.equal(owner.undoStack.length, 0); assert.equal(owner.selectedId, 'one');
     const removal = owner.getDisplayObjectRemoval('one'); owner.records[0].name = 'updated'; assert.throws(removal.remove, /已更新/);
   }
-  function pit() {
-    const state = { version: 3, pits: [{ id: 'pit' }], points: [{ id: 'one', records: [] }, { id: 'two', records: [{ x: 1 }] }], supportMonitors: [{ id: 'support', records: [] }] };
-    return Object.assign(Object.create(FoundationPitMonitoring.prototype), { state, displayScope: 'project/owner', displayAllowed: true, displayDisposed: false, displayOverrides: {}, pickMode: null, render() {} });
-  }
-  {
-    const owner = pit(); const other = structuredClone(owner.state.points[1]);
-    for (const id of ['pit:model:pit', 'pit:marker:pit', 'pit:point:two']) assert.equal(owner.getDisplayObjectRemoval(id), undefined, 'no cascading or historical deletion in quick controls');
-    owner.getDisplayObjectRemoval('pit:point:one').remove();
-    assert.deepEqual(owner.state.points, [other]); assert.equal(owner.state.pits.length, 1);
-    owner.getDisplayObjectRemoval('pit:support:support').remove(); assert.equal(owner.state.supportMonitors.length, 0);
-  }
-  {
-    const owner = pit(); const before = structuredClone(owner.state); const removal = owner.getDisplayObjectRemoval('pit:point:one');
-    failStorage = true; assert.throws(removal.remove, /原数据已保留/); failStorage = false; assert.deepEqual(owner.state, before);
-    owner.state.points[0].records.push({ x: 2 }); assert.throws(removal.remove, /已更新/); assert.equal(owner.state.points.length, 2);
-    const supportRemoval = owner.getDisplayObjectRemoval('pit:support:support'); owner.displayScope = 'different'; assert.throws(supportRemoval.remove, /已变化/);
-  }
-  console.log('PASS business display removal: scoped revisions and permissions, backend errors, precise machinery/work-area removal, markup undo and persistence rollback, monitoring history protection.');
+  console.log('PASS business display removal: scoped revisions and permissions, backend errors, precise machinery/work-area removal, markup undo and persistence rollback.');
 } finally {
   globalThis.fetch = originalFetch; globalThis.localStorage = originalStorage;
   await rm(directory, { recursive: true, force: true });

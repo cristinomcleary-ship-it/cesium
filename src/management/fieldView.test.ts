@@ -4,14 +4,12 @@ import type { ManagementRecord } from '../managementTypes.ts';
 import { fieldDirectory, fieldIssues, fieldNavigation, fieldSection, fieldTaskChoices, currentFieldTask, issueMachineryId, machineryTasks } from './fieldView.ts';
 const row=(id:string, values:Partial<ManagementRecord>={}):ManagementRecord=>({id,name:id,projectId:'p',revision:1,status:'active',createdAt:'2026-10-14T00:00:00Z',updatedAt:'2026-10-14T00:00:00Z',createdBy:'u',...values});
 
-test('three primary entries preserve separately reachable business modules',()=>{
-  assert.deepEqual(fieldNavigation.map(item=>item.id),['scene','inspection','documents']);
-  assert.equal(fieldSection('documents','files','scene'),'scene');
-  assert.equal(fieldSection('documents','reports','management'),'documents');
-  assert.equal(fieldSection('inspection','media','management'),'inspection');
+test('primary navigation keeps the scene and site checks',()=>{
+  assert.deepEqual(fieldNavigation.map(item=>item.id),['scene','inspection']);
+  assert.equal(fieldSection('overview','project','scene'),'scene');
   assert.equal(fieldSection('field','checks','management'),'inspection');
-  for(const module of ['overview','plan','resources'] as const)assert.equal(fieldSection(module,'tasks','management'),'more');
-  assert.equal(fieldSection('field','today','management'),'more');
+  assert.equal(fieldSection('field','issues','management'),'inspection');
+  assert.equal(fieldSection('overview','project','management'),'more');
 });
 
 test('all equipment are counted once, including unplaced and hidden records, excluding both deletion representations',()=>{

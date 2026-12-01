@@ -19,7 +19,6 @@ const basePanels = ['cad', 'models', 'tiles', 'gis'].map(name => {
   assert.ok(match, name); return match[0];
 }).join('');
 const markup = await template('markupTools.ts', 'markupPanelHtml');
-const monitoring = await template('foundationPitMonitoring.ts', 'foundationPitMonitoringPanelHtml');
 const video = await template('videoModelOverlay.ts', 'videoModelOverlayPanelHtml');
 const report = await template('threeDReport.ts', 'threeDReportPanelHtml', { reportComposerPanelHtml: await template('reportComposer.ts', 'reportComposerPanelHtml') });
 const sand = await template('electronicSandTable.ts', 'electronicSandTablePanelHtml', {
@@ -31,7 +30,7 @@ const result = await build({ entryPoints: [new URL('../src/panelCategories.ts', 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || process.env.BROWSER_EXECUTABLE, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 try {
   const page = await browser.newPage({ viewport: { width: 600, height: 900 } });
-  await page.setContent('<style>.hidden{display:none}section.panel{width:340px;padding:12px}</style>' + basePanels + video + markup + monitoring + sand + report);
+  await page.setContent('<style>.hidden{display:none}section.panel{width:340px;padding:12px}</style>' + basePanels + video + markup + sand + report);
   await page.addStyleTag({ content: await fs.readFile(new URL('../src/panelCategories.css', import.meta.url), 'utf8') });
   await page.addScriptTag({ content: result.outputFiles[0].text });
   const retained = await page.evaluate(() => {
@@ -50,8 +49,8 @@ try {
     };
   });
   assert.ok(retained.sameNodes && retained.sameClasses && retained.idempotent);
-  assert.equal(retained.value, '121.333'); assert.equal(retained.changes, 1); assert.equal(retained.navCount, 8);
-  for (const panel of ['cad', 'models', 'tiles', 'videoar', 'markup', 'monitoring', 'sandtable']) {
+  assert.equal(retained.value, '121.333'); assert.equal(retained.changes, 1); assert.equal(retained.navCount, 7);
+  for (const panel of ['cad', 'models', 'tiles', 'videoar', 'markup', 'sandtable']) {
     const root = page.locator(`[data-panel="${panel}"]`), buttons = root.locator(':scope > .operation-categories > button');
     for (let i = 0; i < await buttons.count(); i++) {
       await buttons.nth(i).click();

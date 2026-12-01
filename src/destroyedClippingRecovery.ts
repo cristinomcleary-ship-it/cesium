@@ -52,3 +52,45 @@ export function recoverDestroyedClippingReferences(resource: object): number {
   }
   return detached;
 }
+
+type RecoverableTile = {
+  children?: readonly RecoverableTile[];
+  content?: object;
+  contentFailed?: boolean;
+  isDestroyed?(): boolean;
+  clippingPlanesDirty?: boolean;
+  clippingPolygonsDirty?: boolean;
+};
+
+/** Preserve failed-tile diagnostics across retries and rebind any current clipping owners. */
+export function recoverSceneClipping(resources: readonly object[], failedTiles: WeakSet<object>): number {
+  let detached = 0, failed = 0;
+  for (const resource of resources) {
+    const target = resource as { isDestroyed?(): boolean; root?: RecoverableTile };
+    if (target.isDestroyed?.()) continue;
+    const tiles = new Set<RecoverableTile>();
+    const pending = target.root ? [target.root] : [];
+    let repaired = 0;
+    while (pending.length) {
+      const tile = pending.pop()!;
+      if (tiles.has(tile) || tile.isDestroyed?.()) continue;
+      tiles.add(tile);
+      const count = tile.content ? recoverDestroyedClippingReferences(tile.content) : 0;
+      repaired += count;
+      if (count && tile.contentFailed) failedTiles.add(tile);
+      if (failedTiles.has(tile)) {
+        if (tile.contentFailed) failed++;
+        else failedTiles.delete(tile);
+      }
+      for (const child of tile.children ?? []) pending.push(child);
+    }
+    repaired += recoverDestroyedClippingReferences(resource);
+    detached += repaired;
+    if (repaired) for (const tile of tiles) {
+      tile.clippingPlanesDirty = true;
+      tile.clippingPolygonsDirty = true;
+    }
+  }
+  if (failed) throw new Error(`已清理失效裁剪引用，但 ${failed} 个倾斜摄影瓦片仍处于失败状态，已停止自动恢复；请保留原始错误详情并重新加载对应资源。`);
+  return detached;
+}

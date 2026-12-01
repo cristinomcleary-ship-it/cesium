@@ -1,5 +1,5 @@
 import { BoundingSphere, Cartesian3, HeadingPitchRange, ScreenSpaceEventHandler, ScreenSpaceEventType, type Cartesian2, type Model, type Viewer } from 'cesium';
-import { parseEngineeringCatalog, createEngineeringModelBindings, type EngineeringCatalog, type EngineeringScope, type EngineeringBinding } from './catalog';
+import { parseEngineeringCatalog, createEngineeringModelBindings, type EngineeringCatalog, type EngineeringScope } from './catalog';
 import { EngineeringComponentState, type EngineeringFlags, type EngineeringSummary } from './state';
 import { EngineeringRenderAdapter } from './renderAdapter';
 import { EngineeringOcclusionRenderer } from './occlusion';
@@ -10,13 +10,7 @@ import type { ModelContactOcclusionController } from '../modelContactOcclusion/c
 export type EngineeringInstance = { id: string; name: string; model: Model; url: string; visible: boolean };
 export type EngineeringContext = { projectId: string; actorId?: string | null };
 type AssetFile = { url: string; sha256: string; bytes: number };
-export type EngineeringAssetManifest = { available: boolean; message?: string; fingerprint: string; catalog: AssetFile; fullModel: AssetFile; index: AssetFile; units: { id: string; count: number; sha256: string; modelUrl: string; structureUrl: string }[] };
-/** Read-only bridge for independent engineering business modules. Source ownership remains here. */
-export type EngineeringBusinessBinding = Readonly<{
-  context: EngineeringContext; instance: EngineeringInstance; catalog: EngineeringCatalog;
-  bindings: readonly EngineeringBinding[]; manifest: EngineeringAssetManifest; modelSha256: string;
-  selectedComponentId: string | null; reviewScope: EngineeringScope; externalEnabled: boolean;
-}>;
+type Manifest = { available: boolean; message?: string; fingerprint: string; catalog: AssetFile; fullModel: AssetFile; index: AssetFile; units: { id: string; count: number; sha256: string; modelUrl: string; structureUrl: string }[] };
 type Options = {
   viewer: Viewer; getInstances(): EngineeringInstance[]; getContext(): EngineeringContext | null;
   getPhotographyTargets?(): EngineeringNamedPhotographyTarget[];
@@ -28,7 +22,7 @@ const contextKey = (context: EngineeringContext | null) => context ? JSON.string
 const abort = () => new DOMException('工程构件加载已取消', 'AbortError');
 const MAX_SOURCE_BYTES = 128 * 1024 * 1024;
 
-export async function controlledEngineeringBytes(path: string, signal: AbortSignal): Promise<ArrayBuffer> {
+async function controlledBytes(path: string, signal: AbortSignal): Promise<ArrayBuffer> {
   const url = new URL(path, location.href);
   if (url.origin !== location.origin || !/^\/(?:__engineering-components|__library|__models)\//.test(url.pathname)) throw new Error('构件资源必须来自本机受控模型接口');
   const response = await fetch(url, { signal, cache: 'no-store' });
@@ -50,7 +44,7 @@ export async function controlledEngineeringBytes(path: string, signal: AbortSign
   return bytes.buffer;
 }
 export async function verifiedEngineeringBytes(file: AssetFile, signal: AbortSignal): Promise<ArrayBuffer> {
-  const bytes = await controlledEngineeringBytes(file.url, signal);
+  const bytes = await controlledBytes(file.url, signal);
   if (file.bytes > 0 && bytes.byteLength !== file.bytes) throw new Error('构件资源长度与交付清单不一致');
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const hash = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
@@ -62,9 +56,6 @@ export async function verifiedEngineeringBytes(file: AssetFile, signal: AbortSig
 export class EngineeringComponentsController {
   readonly panel: EngineeringComponentPanel;
   private catalog?: EngineeringCatalog;
-  private businessSource?: { bindings: readonly EngineeringBinding[]; manifest: EngineeringAssetManifest; modelSha256: string };
-  private businessListeners = new Set<() => void>();
-  private businessExternalEnabled = false;
   private state?: EngineeringComponentState;
   private adapter?: EngineeringRenderAdapter;
   private renderer?: EngineeringOcclusionRenderer;
@@ -106,29 +97,13 @@ export class EngineeringComponentsController {
       if (this.instance.model.isDestroyed()) { this.detach(false); return; }
       // Constant-time guard; camera frames do not rebuild the tree or touch saved state.
       const permitted = this.currentContext !== null && this.currentContext === contextKey(options.getContext());
-      const externallyEnabled = permitted && this.instance.model.show && !this.suspensions;
-      this.adapter?.setExternalEnabled(externallyEnabled);
-      if (externallyEnabled !== this.businessExternalEnabled) { this.businessExternalEnabled = externallyEnabled; this.notifyBusiness(); }
+      this.adapter?.setExternalEnabled(permitted && this.instance.model.show && !this.suspensions);
       if (!permitted) { this.synchronize(); return; }
       this.photography?.check();
       const error = this.renderer?.getStats().error;
       if (error && (this.detection || error !== this.lastRenderError)) { this.lastRenderError = error; this.setDetection(false, this.detectionOffset); this.panel.setStatus(`遮挡检测失败：${error}`, true); }
     });
   }
-  get businessBinding(): EngineeringBusinessBinding | null {
-    const context = this.options.getContext();
-    if (!context || !this.instance || !this.catalog || !this.businessSource || this.disposed
-      || this.currentContext !== contextKey(context) || this.instance.model.isDestroyed()) return null;
-    return { context, instance: this.instance, catalog: this.catalog, ...this.businessSource,
-      selectedComponentId: this.state?.selectedId ?? null, reviewScope: this.reviewScope,
-      externalEnabled: !this.suspensions };
-  }
-  getBusinessInstances(): EngineeringInstance[] { return this.options.getContext() ? this.options.getInstances() : []; }
-  subscribeBusiness(listener: () => void): () => void { this.businessListeners.add(listener); return () => this.businessListeners.delete(listener); }
-  private notifyBusiness() { for (const listener of this.businessListeners) { try { listener(); } catch (error) { console.warn('[Engineering business] Listener failed', error); } } }
-  selectBusinessComponent(id: string) { if (this.catalog?.itemsById.has(id)) this.select(id, false); }
-  locateBusinessSelection() { this.locate(); }
-  setBusinessPicking(enabled: boolean) { this.setPicking(enabled); }
   get activeInstanceId() { return this.instance?.id; }
   get isPicking() { return !!this.handler; }
   get snapshot() { return this.state?.serialize(); }
@@ -166,11 +141,11 @@ export class EngineeringComponentsController {
     let pendingAdapter: EngineeringRenderAdapter | undefined, pendingRenderer: EngineeringOcclusionRenderer | undefined, published = false;
     try {
       const response = await fetch('/__engineering-components/manifest', { signal: request.signal, cache: 'no-store' });
-      const manifest = await response.json() as EngineeringAssetManifest;
+      const manifest = await response.json() as Manifest;
       if (!response.ok || !manifest.available) throw new Error(manifest.message ?? '工程构件资源尚未配置或当前账号不能访问。');
       check();
       // Only accept the actual selected model bytes. Matching names alone never establishes identity.
-      const glbBytes = await controlledEngineeringBytes(instance.url, request.signal);
+      const glbBytes = await controlledBytes(instance.url, request.signal);
       const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', glbBytes))].map(value => value.toString(16).padStart(2, '0')).join('');
       const unit = hash === manifest.fullModel.sha256 ? undefined : manifest.units.find(value => value.sha256 === hash);
       if (hash !== manifest.fullModel.sha256 && !unit) throw new Error('所选模型不是这份交付包的全线或单元 GLB；没有建立构件绑定。');
@@ -189,7 +164,7 @@ export class EngineeringComponentsController {
       pendingAdapter = new EngineeringRenderAdapter(this.options.viewer, instance.model, mappings.bindings);
       pendingRenderer = new EngineeringOcclusionRenderer(this.options.viewer); pendingRenderer.add(pendingAdapter); pendingRenderer.setEnabled(false);
       check();
-      this.catalog = catalog; this.state = state; this.instance = instance; this.businessSource = { bindings: mappings.bindings, manifest, modelSha256: hash }; this.adapter = pendingAdapter; this.renderer = pendingRenderer;
+      this.catalog = catalog; this.state = state; this.instance = instance; this.adapter = pendingAdapter; this.renderer = pendingRenderer;
       published = true;
       pendingAdapter = undefined; pendingRenderer = undefined;
       this.ids = new Set(mappings.bindings.map(value => value.componentId));
@@ -230,9 +205,9 @@ export class EngineeringComponentsController {
       });
       this.applyRenderState([...this.ids]);
       if (state.selectedId && this.ids.has(state.selectedId)) this.select(state.selectedId, false);
-      this.unsubscribe = state.subscribe(change => { this.applyRenderState(change.componentIds); this.photography?.updateFlags(); if (change.selectionChanged) this.adapter?.setSelection(state.selectedId ? [state.selectedId] : []); this.save(); this.refresh(); this.notifyBusiness(); });
+      this.unsubscribe = state.subscribe(change => { this.applyRenderState(change.componentIds); this.photography?.updateFlags(); if (change.selectionChanged) this.adapter?.setSelection(state.selectedId ? [state.selectedId] : []); this.save(); this.refresh(); });
       try { localStorage.setItem(this.bindingKey(), id); } catch { restoreWarning += '；浏览器未允许保存接入状态'; }
-      this.refresh(); this.notifyBusiness(); this.panel.setStatus(`已核验接入 ${mappings.bindings.length.toLocaleString()} 个对象，源模型结构保持原样${restoreWarning}`);
+      this.refresh(); this.panel.setStatus(`已核验接入 ${mappings.bindings.length.toLocaleString()} 个对象，源模型结构保持原样${restoreWarning}`);
     } catch (error) {
       pendingRenderer?.dispose(); pendingAdapter?.dispose();
       if (epoch === this.generation) {
@@ -256,7 +231,7 @@ export class EngineeringComponentsController {
     this.reviewScope = id === 'all' ? { kind: 'all' } : { kind: 'unit', id };
     this.selectedScope = undefined; this.state.select(null); this.applyRenderState([...this.ids]);
     if (id !== 'all') for (const component of this.members()) for (const ancestor of this.catalog.getAncestors(component)) this.expanded.add(ancestor);
-    this.panel.setScope(id); this.refresh(); this.notifyBusiness(); this.locate(); if (this.detection) this.alignDetection();
+    this.panel.setScope(id); this.refresh(); this.locate(); if (this.detection) this.alignDetection();
   }
   private setState(id: string | null, group: boolean, patch: Partial<EngineeringFlags>) {
     if (!this.state || !this.canMutate()) return;
@@ -352,7 +327,7 @@ export class EngineeringComponentsController {
     if (enabled && this.lastRenderError) { this.lastRenderError = undefined; this.panel.setStatus('已重新开启独立遮挡检测。'); }
   }
   suspendExternalSceneEffects(): () => void {
-    this.suspensions++; this.cancelLoading(); this.setPicking(false); this.notifyBusiness();
+    this.suspensions++; this.cancelLoading(); this.setPicking(false);
     const adapter = this.adapter, renderer = this.renderer, photography = this.photography;
     const releases: (() => void)[] = [];
     const restore = () => {
@@ -363,7 +338,6 @@ export class EngineeringComponentsController {
         try { this.adapter?.setExternalEnabled(!this.suspensions); } catch (error) { errors.push(error); }
         try { photography?.setSuspended(!!this.suspensions); } catch (error) { errors.push(error); }
       }
-      this.notifyBusiness();
       if (errors.length) throw new AggregateError(errors, '工程构件场景恢复失败。');
     };
     try {
@@ -382,8 +356,7 @@ export class EngineeringComponentsController {
     this.cancelLoading(); this.setPicking(false); this.unsubscribe?.(); this.unsubscribe = undefined;
     this.photography?.dispose(); this.photography = undefined;
     this.renderer?.dispose(); this.renderer = undefined; this.adapter?.dispose(); this.adapter = undefined;
-    this.businessSource = undefined; this.instance = undefined; this.catalog = undefined; this.state = undefined; this.ids.clear(); this.detectionAnchor = undefined; this.detection = false; this.selectedScope = undefined;
-    this.notifyBusiness();
+    this.instance = undefined; this.catalog = undefined; this.state = undefined; this.ids.clear(); this.detectionAnchor = undefined; this.detection = false; this.selectedScope = undefined;
     this.panel.setBound(false); this.panel.setDetection(false); this.panel.setStatus('选择已加载的重构模型，核验后接入构件。');
     this.panel.setPhotographyTargets([], '', true); this.panel.setPhotographyStatus('接入工程模型后，选择关联倾斜摄影。');
     if (forget && this.currentContext) { try { localStorage.removeItem(this.bindingKey()); } catch { /* Current binding is still released. */ } this.automaticAttempt = this.currentContext; }
@@ -394,5 +367,5 @@ export class EngineeringComponentsController {
     const a = document.createElement('a'); a.href = url; a.download = '工程构件显示与遮挡状态.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   private async importState(file: File) { try { if (file.size > 1_000_000) throw new Error('状态文件过大'); const target = this.state; const raw = await file.text(); if (!target || target !== this.state || !this.canMutate()) return; target.restore(raw); this.save(); this.refresh(); } catch (error) { this.options.toast(textError(error), true); } }
-  dispose() { if (this.disposed) return; this.disposed = true; this.detach(false); this.stopWatching(); this.panel.destroy(); this.businessListeners.clear(); }
+  dispose() { if (this.disposed) return; this.disposed = true; this.detach(false); this.stopWatching(); this.panel.destroy(); }
 }

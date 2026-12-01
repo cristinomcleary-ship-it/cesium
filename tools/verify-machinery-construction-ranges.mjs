@@ -16,6 +16,8 @@ import { Cartesian3, Transforms } from 'cesium';
 
 const require = createRequire(import.meta.url);
 const output = resolve(process.env.CONSTRUCTION_RANGES_VERIFY_OUT || 'output/machinery-construction-ranges');
+const port = Number(process.env.CONSTRUCTION_RANGES_VERIFY_PORT || 5196);
+assert(Number.isInteger(port) && port > 0 && port <= 65535 && ![5173, 5289].includes(port), 'Use an isolated TCP port for construction range acceptance');
 await mkdir(output, { recursive: true }); await mkdir('tmp', { recursive: true });
 const dataDir = await mkdtemp(resolve('tmp/construction-ranges-browser-'));
 for (const key of ['CESIUM_DATA_DIR', 'CESIUM_MANAGEMENT_DATA_DIR', 'CESIUM_SAFETY_DATA_DIR']) process.env[key] = dataDir;
@@ -284,7 +286,7 @@ try{
   const localDependencies='/@fs/'+resolve('node_modules').replaceAll('\\','/')+'/';
   const loaded=await loadConfigFromFile({command:'serve',mode:'development'},resolve('vite.config.ts'),undefined,undefined,undefined,'runner');
   assert(loaded,'Actual product Vite configuration missing');
-  server=await createServer({...loaded.config,configFile:false,cacheDir:'.vite/construction-ranges-acceptance',server:{host:'127.0.0.1',port:0,hmr:false,watch:null,fs:{allow:[process.cwd(),dirname(dirname(require.resolve('cesium/package.json'))),dirname(dirname(require.resolve('vite/package.json')))]}},plugins:[{
+  server=await createServer({...loaded.config,configFile:false,cacheDir:'.vite/construction-ranges-acceptance',server:{host:'127.0.0.1',port,strictPort:true,hmr:false,watch:null,fs:{allow:[process.cwd(),dirname(dirname(require.resolve('cesium/package.json'))),dirname(dirname(require.resolve('vite/package.json')))]}},plugins:[{
     name:'isolated-construction-ranges-fixture',enforce:'pre',configResolved(config){config.server.watch=null;},resolveId(id){if(id==='/__construction-fixture/cesium.ts')return'\0construction-fixture-cesium';},load(id){if(id==='\0construction-fixture-cesium')return'export * from "cesium";';},
     configureServer(s){s.middlewares.use(async(req,res,next)=>{
       if(req.url?.split('?')[0]===viteEnv){try{res.setHeader('Content-Type','text/javascript');res.end((await s.transformRequest(req.url)).code);}catch(error){next(error);}return;}

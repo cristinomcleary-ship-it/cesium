@@ -2,16 +2,14 @@ import type { ManagementRecord } from '../managementTypes';
 import type { ManagementModule } from './forms';
 import { isOpenIssue, uniqueMachinery } from './coordinationView';
 
-export type FieldSection = 'scene' | 'inspection' | 'documents' | 'more';
+export type FieldSection = 'scene' | 'inspection' | 'more';
 export const fieldNavigation = [
   { id: 'scene', label: '现场工作台', icon: 'box' },
   { id: 'inspection', label: '检查与整改', icon: 'inspection' },
-  { id: 'documents', label: '方案与资料', icon: 'documents' },
 ] as const;
 export function fieldSection(module: ManagementModule, tab: string, view: 'management' | 'scene'): FieldSection {
   if (view === 'scene') return 'scene';
-  if (module === 'inspection' || module === 'field' && ['issues', 'checks'].includes(tab)) return 'inspection';
-  if (module === 'documents') return 'documents';
+  if (module === 'field' && ['issues', 'checks'].includes(tab)) return 'inspection';
   return 'more';
 }
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];

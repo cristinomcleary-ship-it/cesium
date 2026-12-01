@@ -136,8 +136,8 @@ try {
       return { heldResponseReleasedOnlyAfterManualDecode: true, before: before.video.name, after: after.video.name, nativeFileInput: state.videoFileInput };
     });
   }
-  await check('native-occlusion-toggle-pauses-legacy-cut-before-check-and-restores-on-exit', async () => {
-    const before = await invoke('legacySection', true); assert.equal(before.sourceClipping?.enabled, true); assert.equal(before.leases, 0);
+  await check('native-occlusion-toggle-acquires-and-releases-scene-effects', async () => {
+    const before = await invoke('state'); assert.equal(before.sourceClipping, null); assert.equal(before.leases, 0);
     await page.locator('#ccOcclusionSource').selectOption('synthetic-photography');
     await page.locator('#ccOcclusionEnabled').check();
     const enabled = await invoke('settle'); assert.equal(enabled.occlusion, true); assert.equal(enabled.leases, 1);
@@ -147,7 +147,7 @@ try {
     await invoke('settle'); await page.locator('#ccStop').click();
     await page.waitForFunction(() => !window.__round1MediaIntent.state().active && window.__round1MediaIntent.state().leases === 0);
     const restored = await invoke('settle'); assert.deepEqual(restored.sourceClipping, before.sourceClipping);
-    assert.deepEqual(restored.engineeringClipping, before.engineeringClipping); assert.equal(restored.sectionOffset, '17');
+    assert.deepEqual(restored.engineeringClipping, before.engineeringClipping);
     // Re-enable after an actual manual source change has released panel ownership.
     await page.locator('#ccVideoFile').setInputFiles({ name: 'after-exit.mp4', mimeType: 'video/mp4', buffer: videoBytes });
     await page.locator('#ccOcclusionSource').selectOption('synthetic-photography'); await page.locator('#ccOcclusionEnabled').check();

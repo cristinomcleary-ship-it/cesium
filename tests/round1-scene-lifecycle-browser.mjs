@@ -73,66 +73,46 @@ try {
     assert.deepEqual(state.renderErrors, []); await capture('managed-contributions');
     return { photographyPolygons: state.surface.photographyClips, primitiveCount: state.primitiveCount };
   });
-  for (const mode of ['section', 'pit']) {
-    await check(`legacy-${mode}-nested-ar-depth-handoff-and-current-state-restore`, async () => {
-      await invoke('groundMode', true); const before = await invoke('legacy', mode);
-      for (const key of ['tiles', 'engineering']) assert.equal(before[key][mode === 'section' ? 'planes' : 'polygons']?.length, 1);
-      if (mode === 'section') assert.equal(before.globe.planes?.length, 1);
-      assert.equal(before.surface.states['round1-surface'].state, 'blocked');
-      await capture(`${mode}-before-ar`);
-      const suspended = await invoke('acquire', 'panel'); unclipped(suspended);
-      assert.equal(suspended.leases, 1); assert.deepEqual(suspended.controls, before.controls);
-      assert.ok(suspended.releasedCollections.length >= 2); assert.ok(suspended.releasedCollections.every(item => item.destroyed));
-      assert.deepEqual(suspended.ground, baseline.ground, 'map-only ground settings must be released during AR');
-      const nested = await invoke('acquire', 'pending-render'); assert.equal(nested.leases, 2); unclipped(nested);
-      const depth = await invoke('beginOcclusion'); assert.equal(depth.occluder.ready, true); assert.equal(depth.shaderPresent, true);
-      assert.equal(depth.occluder.error, undefined); await capture(`${mode}-ar-depth-owner`);
-      const partial = await invoke('release', 'panel'); assert.equal(partial.leases, 1); unclipped(partial);
-      assert.equal(partial.occluder.error, undefined);
-      await invoke('endOcclusion');
-      const restored = await invoke('release', 'pending-render'); assert.equal(restored.leases, 0);
-      assert.deepEqual(restored.controls, before.controls); assert.deepEqual(restored.ground, before.ground);
-      for (const key of ['tiles', 'engineering', 'globe']) assert.deepEqual(restored[key], before[key], `${key} parameters changed after ${mode} handoff`);
-      assert.equal(restored.shaderPresent, false); assert.deepEqual(restored.renderErrors, []);
-      const cuts = await invoke('legacy', 'none'); restoredContributions(cuts);
-      await invoke('groundMode', false); await capture(`${mode}-restored-managed-cuts`);
-      return { oldOwnerDetachedAndDestroyed: true, realOccluderReady: depth.occluder.ready, nestedOwners: 2,
-        originalParametersRestored: true, managedContributionsRestored: cuts.surface.photographyClips };
-    });
-  }
-  await check('release-uses-controls-edited-during-suspension', async () => {
-    await invoke('legacy', 'section'); await invoke('acquire', 'edit');
-    const edited = await invoke('editWhileSuspended'); unclipped(edited);
-    const restored = await invoke('release', 'edit');
-    assert.equal(restored.tiles.planes.distance, -19); assert.deepEqual(restored.tiles.planes.normal, [0, 1, 0]);
-    assert.equal(restored.controls.sectionOffset, '19'); assert.equal(restored.controls.sectionInvert, false);
-    restoredContributions(await invoke('legacy', 'none')); return { currentOffset: 19, staleSnapshotNotRestored: true };
+  await check('managed-contributions-nested-ar-depth-handoff', async () => {
+    const before = await invoke('state');
+    const suspended = await invoke('acquire', 'panel'); unclipped(suspended);
+    assert.equal(suspended.leases, 1); assert.deepEqual(suspended.ground, baseline.ground);
+    const nested = await invoke('acquire', 'pending-render'); assert.equal(nested.leases, 2); unclipped(nested);
+    const depth = await invoke('beginOcclusion'); assert.equal(depth.occluder.ready, true); assert.equal(depth.shaderPresent, true);
+    assert.equal(depth.occluder.error, undefined); await capture('ar-depth-owner');
+    const partial = await invoke('release', 'panel'); assert.equal(partial.leases, 1); unclipped(partial);
+    assert.equal(partial.occluder.error, undefined);
+    await invoke('endOcclusion');
+    const restored = await invoke('release', 'pending-render'); assert.equal(restored.leases, 0);
+    for (const key of ['tiles', 'engineering', 'globe', 'ground']) assert.deepEqual(restored[key], before[key]);
+    assert.equal(restored.shaderPresent, false); assert.deepEqual(restored.renderErrors, []);
+    restoredContributions(restored); await capture('restored-managed-cuts');
+    return { realOccluderReady: depth.occluder.ready, nestedOwners: 2, managedContributionsRestored: restored.surface.photographyClips };
   });
-  await check('repeated-legacy-ar-cycles-keep-gpu-owners-and-contributions-stable', async () => {
+  await check('repeated-ar-cycles-keep-gpu-owners-and-contributions-stable', async () => {
     const start = await invoke('state');
     for (let iteration = 0; iteration < 4; iteration++) {
-      await invoke('legacy', iteration % 2 ? 'pit' : 'section');
       await invoke('acquire', 'cycle'); assert.equal((await invoke('beginOcclusion')).occluder.ready, true);
-      await invoke('endOcclusion'); await invoke('release', 'cycle'); restoredContributions(await invoke('legacy', 'none'));
+      await invoke('endOcclusion'); restoredContributions(await invoke('release', 'cycle'));
     }
     const end = await invoke('state'); assert.equal(end.primitiveCount, start.primitiveCount);
     assert.equal(end.dataSources, start.dataSources); assert.deepEqual(end.renderErrors, []);
     return { cycles: 4, primitiveCount: end.primitiveCount, dataSources: end.dataSources };
   });
   await check('delete-contributions-and-model-during-ar-does-not-resurrect-them', async () => {
-    await invoke('legacy', 'pit'); await invoke('acquire', 'delete'); await invoke('beginOcclusion');
+    await invoke('acquire', 'delete'); await invoke('beginOcclusion');
     await invoke('removeContributions'); const deleted = await invoke('deleteImport', 'synthetic-engineering');
     assert.equal(deleted.engineering.destroyed, true);
     await invoke('endOcclusion'); const released = await invoke('release', 'delete');
     assert.equal(released.engineering.destroyed, true); assert.equal(released.surfacePrimitives.length, 0);
-    const cleared = await invoke('legacy', 'none'); assert.equal(cleared.tiles.polygons, null);
+    const cleared = released; assert.equal(cleared.tiles.polygons, null);
     assert.deepEqual(cleared.renderErrors, []); return { deletedModelRemainsDestroyed: true, removedSurfaceMeshCount: 0 };
   });
   await check('tileset-removal-and-owner-disposal-under-active-lease-are-idempotent', async () => {
     const before = await invoke('state');
     assert.deepEqual(before.terrainOwnership, { captured: true, owned: true, sameAsBound: true, destroyed: false });
     assert.ok(before.globe.polygons.length > 0, 'the last terrain geometry stays non-empty until Viewer owns its final destruction');
-    await invoke('legacy', 'section'); await invoke('acquire', 'teardown'); await invoke('beginOcclusion');
+    await invoke('acquire', 'teardown'); await invoke('beginOcclusion');
     const deleted = await invoke('deleteImport', 'synthetic-photography'); assert.equal(deleted.tiles.destroyed, true);
     const disposed = await invoke('disposeOwners'); assert.equal(disposed.leases, 0); assert.equal(disposed.disposed, true);
     assert.equal(disposed.globe.planes, null);

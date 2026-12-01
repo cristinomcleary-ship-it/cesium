@@ -72,7 +72,7 @@ export class SceneDisplayPanel {
       <div class="sdp-toolbar">
         <label class="sdp-search"><span class="sdp-sr-only">搜索场景对象</span><input type="search" data-role="search" placeholder="搜索名称、类型或说明" maxlength="160"></label>
         <div class="sdp-actions"><button type="button" data-action="show-all">全部显示</button><button type="button" data-action="hide-all">全部隐藏</button><button type="button" data-action="select-matches">选择筛选结果</button></div>
-        <label class="sdp-label-switch"><input type="checkbox" data-role="labels-visible" checked><span>显示安全、标绘与基坑标签</span></label>
+        <label class="sdp-label-switch"><input type="checkbox" data-role="labels-visible" checked><span>显示安全与标绘标签</span></label>
         <nav class="sdp-tabs" aria-label="显示目录"><button type="button" data-action="view-categories">按类型</button><button type="button" data-action="view-groups">我的分组 <span data-role="group-count">0</span></button></nav>
       </div>
       <div class="sdp-selection" data-role="selection-bar"></div>

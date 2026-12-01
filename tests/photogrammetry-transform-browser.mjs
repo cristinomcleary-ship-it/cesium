@@ -270,8 +270,8 @@ try {
     assert.equal((await sceneState()).guideCount, 0);
     return { previewUnpersisted: true, exactCancel: true };
   });
-  await check('existing-surface-and-underground-entries-cancel-photography-preview-and-remain-usable', async () => {
-    const before = await savedPhoto(), surfacePanel = page.locator('.surface-edit-panel'), undergroundPanel = page.locator('#subsurfacePanel');
+  await check('surface-entry-cancels-photography-preview-and-remains-usable', async () => {
+    const before = await savedPhoto(), surfacePanel = page.locator('.surface-edit-panel');
     await openEditor(); await input('east').fill('23'); await frames();
     assert.notDeepEqual((await sceneState()).matrix, initialMatrix);
     await page.locator('#openSurfaceEdit').click();
@@ -282,17 +282,8 @@ try {
     assert.equal(await surfacePanel.locator('[data-se-action="polygon"]').isEnabled(), true);
     await surfacePanel.locator('[data-se-action="close"]').click(); await surfacePanel.waitFor({ state: 'hidden' });
 
-    await openEditor(); await input('east').fill('-17'); await frames();
-    assert.notDeepEqual((await sceneState()).matrix, initialMatrix);
-    await page.locator('#openSubsurfacePanel').click();
-    await panel().waitFor({ state: 'hidden' }); await undergroundPanel.waitFor({ state: 'visible' }); await frames();
-    assert.deepEqual((await sceneState()).matrix, initialMatrix);
-    assert.equal((await sceneState()).guideCount, 0);
-    assert.deepEqual((await savedPhoto()).settings, before.settings);
-    assert.equal(await undergroundPanel.locator('#groundTransparent').isEnabled(), true);
-    await undergroundPanel.locator('#closeSubsurfacePanel').click(); await undergroundPanel.waitFor({ state: 'hidden' });
     assert.equal((await sceneState()).cameraInputs, true);
-    return { surfaceEntryUsable: true, undergroundEntryUsable: true, exactRestorationAtBothEntries: true, previewUnpersisted: true };
+    return { surfaceEntryUsable: true, exactRestoration: true, previewUnpersisted: true };
   });
   await check('two-native-map-picks-produce-east-north-offset-without-height-change', async () => {
     await openEditor(); await framePhotography();

@@ -1,6 +1,6 @@
 /** Navigation only: every entry opens an existing editor or business workspace. */
 export type FunctionCenterId = 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
-export type FunctionCenterAction = 'library' | 'display' | 'model-objects' | 'subsurface' | 'plans' | 'tasks' | 'resources' | 'documents' | 'inspection';
+export type FunctionCenterAction = 'library' | 'display' | 'model-objects';
 export type FunctionCenterEntry = {
   title: string;
   keywords: string;
@@ -20,27 +20,20 @@ export const FUNCTION_CENTERS: readonly FunctionCenter[] = [
     { tab: 'gis', title: 'GIS 数据', keywords: 'GIS 地理 空间 数据 导入' },
     { action: 'library', title: '已保存资料', keywords: '资料库 原件 视频 文件 重新载入 删除' },
   ] },
-  { id: 'scene', title: '三维场景中心', description: '管理对象显示、标绘与地下场景', entries: [
+  { id: 'scene', title: '三维场景中心', description: '管理对象显示与标绘', entries: [
     { action: 'display', title: '对象目录与显示', keywords: '图层 分组 搜索 定位 隐藏 透明度 颜色' },
     { action: 'model-objects', title: '已布置模型', keywords: '工程 模型 调整 平移 旋转 缩放 位置' },
     { tab: 'markup', title: '标绘', keywords: '标注 绘制 点 线 面' },
-    { action: 'subsurface', title: '地下与隐蔽工程', keywords: '地质 地下水 管线 剖切 档案' },
   ] },
-  { id: 'construction', title: '施工管理中心', description: '安排作业、临建、资源与资料', entries: [
+  { id: 'construction', title: '施工管理中心', description: '规划和布置临建设施', entries: [
     { tab: 'temporary-works', title: '临建规划', keywords: '临建设施 便道 硬化 驻地 钢筋加工场 自动 高度' },
-    { action: 'plans', title: '计划与进度', keywords: '计划 甘特 周计划 节点 进度' },
-    { action: 'tasks', title: '施工任务', keywords: '作业 工点 今日 条件 执行 日志' },
-    { action: 'resources', title: '资源安排', keywords: '机械 班组 材料 辅材 试验 台账' },
-    { action: 'documents', title: '方案与资料', keywords: '方案 资料 图纸 报审 协同 文件' },
   ] },
-  { id: 'safety', title: '安全监测中心', description: '机械、营业线防护与基坑监测', entries: [
+  { id: 'safety', title: '安全监测中心', description: '施工机械与营业线防护', entries: [
     { tab: 'machinery', title: '施工机械', keywords: '机械 吊机 挖机 桩机 配置 台账 姿态 传感器' },
     { tab: 'rail-safety', title: '邻近营业线管控', keywords: '铁路 限界 防护人员 倾覆 风险 侵限' },
-    { tab: 'monitoring', title: '基坑监测', keywords: '基坑 围护 支撑 监测点 读数 趋势' },
   ] },
-  { id: 'inspection', title: '巡检融合中心', description: '视频融合、巡检记录与取证', entries: [
+  { id: 'inspection', title: '巡检融合中心', description: '视频与三维场景融合', entries: [
     { tab: 'videoar', title: '视频 AR', keywords: '视频 无人机 航迹 相机 校准 配准 投影 融合 抽帧' },
-    { action: 'inspection', title: '巡检与取证', keywords: '巡检 任务 录像 照片 取证 问题 对比' },
   ] },
   { id: 'presentation', title: '展示汇报中心', description: '项目总览、沙盘与三维汇报', entries: [
     { tab: 'overview', title: '平台总览', keywords: '项目 总览 统计 汇总' },

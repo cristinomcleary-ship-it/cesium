@@ -12,7 +12,7 @@ export type RailSafetyOperationsData = {
   tasks?: readonly ManagementRecord[]; results: readonly RailSafetyMachineResult[]; canReport: boolean; busy: boolean;
 };
 export type RailSafetyOperationsActions = {
-  scopeChange(key: string): void; issueFilterChange(filter: RailSafetyIssueFilter): void; openTasks(taskId?: string): void;
+  scopeChange(key: string): void; issueFilterChange(filter: RailSafetyIssueFilter): void; openTasks(taskId: string): void;
   selectObject(kind: 'machine' | 'guard' | 'limit', id: string): void; locateMachine(id: string): void;
   openIssue(id: string): void; reportRisk(resourceId: string, limitId: string): void; exportCsv(): void;
 };
@@ -172,7 +172,7 @@ function renderTasks(host: HTMLElement, scope: RailSafetyTaskScope, data: RailSa
     details.append(node('summary', '', `任务卡片 · ${taskList.length}`));
     for (const task of taskList) details.append(taskCard(task, data, actions));
     host.append(details);
-  } else if (!data.taskView.tasks.length) host.append(node('p', 'rs-empty', '尚无可见施工任务。可打开任务管理建立任务，再关联机械、人员配置和限界。'));
+  } else if (!data.taskView.tasks.length) host.append(node('p', 'rs-empty', '尚无可见施工任务。'));
   const machinery = node('section', 'rs-ops-section'); machinery.append(node('h3', '', `涉及机械 · ${scope.resourceIds.length}`));
   const resources = visible(data.resources, data.taskView.projectId).filter(row => scope.resourceIds.includes(row.id));
   if (!resources.length) machinery.append(node('p', 'rs-empty', '当前范围没有关联机械。'));
@@ -232,7 +232,7 @@ export function renderRailSafetyOperations(host: HTMLElement, data: RailSafetyOp
   const view = node('div', 'rs-ops');
   if (data.mode === 'tasks') {
     const toolbar = node('div', 'rs-ops-toolbar');
-    toolbar.append(button('任务管理', 'open-tasks', () => actions.openTasks(), data.busy), button('导出任务汇总 CSV', 'export-task-csv', actions.exportCsv, data.busy));
+    toolbar.append(button('导出任务汇总 CSV', 'export-task-csv', actions.exportCsv, data.busy));
     view.append(toolbar);
   }
   const label = node('label', 'rs-label', '查看范围');

@@ -594,7 +594,7 @@ export class TemporaryWorksClippingManager {
       if (tileset.isDestroyed()) blocked = status('blocked', '关联摄影模型已卸载，请重新关联');
       else if (this.blockedRebuilds.has(tileset)) blocked = status('blocked', this.blockedRebuilds.get(tileset)!);
       else if (this.suspensions.size) blocked = status('blocked', '当前模式暂时停用地图摄影裁剪，退出后自动恢复');
-      else if (this.targetSuspensions.has(tileset)) blocked = status('blocked', '地下工程正在使用该摄影，关闭其剖切或开挖后自动恢复');
+      else if (this.targetSuspensions.has(tileset)) blocked = status('blocked', '其他工具正在使用该摄影，结束占用后自动恢复');
       else if ((tileset.clippingPlanes && tileset.clippingPlanes.enabled !== false) || (tileset.clippingPolygons && tileset.clippingPolygons !== attached?.collection))
         blocked = status('blocked', '关联摄影模型正被其他裁剪功能使用，请关闭该功能后重试');
       else if (!ClippingPolygonCollection.isSupported(this.viewer.scene)) blocked = status('unsupported', '当前浏览器或显卡不支持 WebGL 2 多边形裁剪');

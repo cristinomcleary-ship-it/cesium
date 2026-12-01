@@ -93,13 +93,6 @@ export function installWorkbenchCategories(root: ParentNode = document): void {
     { id: 'style', title: '属性与样式', selectors: ['.markup-properties'] },
     { id: 'data', title: '对象与文件', range: ['#markupListCount', '.markup-file-actions'] },
   ]);
-  install('[data-panel="monitoring"]', [
-    { id: 'model', title: '基坑与围护', selectors: ['#pitName'] },
-    { id: 'supports', title: '支撑布置', selectors: ['#pitHasWaler'] },
-    { id: 'points', title: '监测布点', selectors: ['#pitPointName'] },
-    { id: 'readings', title: '数据录入', selectors: ['#pitRecordTime', '#pitSupportMonitorName'] },
-    { id: 'review', title: '趋势与台账', selectors: ['#pitTrendPoint', '#pitPointList'] },
-  ]);
   install('[data-panel="sandtable"]', [
     { id: 'views', title: '视角与巡游', selectors: ['[data-sand-table-focus]', '#sandTableViewpointName', '#sandTableTourInterval'] },
     { id: 'display', title: '图层与效果', selectors: ['#sandTableLayerList', '#sandTableFog', '.sand-presentation-controls'] },

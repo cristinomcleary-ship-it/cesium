@@ -1,23 +1,18 @@
 import type { ManagementRecord, TaskConditionsResponse } from '../managementTypes';
 import type { ManagementModule } from './forms';
 
-/** Railway-facing navigation keeps the stored module/tab contracts unchanged. */
-export type CoordinationSection = 'today' | 'plan' | 'tasks' | 'scene' | 'checks' | 'resources';
+export type CoordinationSection = 'today' | 'spatial' | 'scene' | 'checks';
 export const coordinationNavigation: Array<{ id: CoordinationSection; label: string; icon: string; module?: ManagementModule; tab?: string }> = [
   { id: 'today', label: '今日管控', icon: 'grid', module: 'overview', tab: 'project' },
-  { id: 'plan', label: '工点与计划', icon: 'plan', module: 'plan', tab: 'tasks' },
-  { id: 'tasks', label: '施工任务', icon: 'field', module: 'field', tab: 'today' },
+  { id: 'spatial', label: '工点台账', icon: 'plan', module: 'field', tab: 'spatial' },
   { id: 'scene', label: '现场三维', icon: 'box' },
   { id: 'checks', label: '检查与处置', icon: 'inspection', module: 'field', tab: 'issues' },
-  { id: 'resources', label: '资源与档案', icon: 'resources', module: 'resources', tab: 'equipment' },
 ];
+
 export function coordinationSection(module: ManagementModule, tab: string, view: 'management' | 'scene' = 'management'): CoordinationSection {
   if (view === 'scene') return 'scene';
   if (module === 'overview') return 'today';
-  if (module === 'plan' || module === 'field' && tab === 'spatial') return 'plan';
-  if (module === 'inspection' || module === 'field' && ['checks', 'issues'].includes(tab)) return 'checks';
-  if (module === 'resources' || module === 'documents') return 'resources';
-  return 'tasks';
+  return tab === 'spatial' ? 'spatial' : 'checks';
 }
 export function taskOccursOnDay(task: ManagementRecord, day: string): boolean {
   if (task.status === 'cancelled') return false;

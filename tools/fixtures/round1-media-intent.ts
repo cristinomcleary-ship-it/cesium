@@ -4,21 +4,19 @@ import { releaseBorrowedClippingPlanes } from '../../src/borrowedClippingPolygon
 import type { ModelEditor } from '../../src/modelEditor';
 import { SceneEffectsCoordinator } from '../../src/sceneEffectsCoordinator';
 import { SceneLibrary } from '../../src/sceneLibrary';
-import { SubsurfaceTools, subsurfacePanelHtml } from '../../src/subsurfaceTools';
 import { getTemporaryWorksClippingManager } from '../../src/temporaryWorksGlbScene';
 import { VideoModelOverlay, videoModelOverlayPanelHtml, type SavedVideoOverlaySettings } from '../../src/videoModelOverlay';
 import type { ImportRecord } from '../../src/types';
-import { surfaceFixture, syntheticSurfaceAssets, viewer, world, renderFrames } from './surface-edit';
+import { surfaceFixture, syntheticSurfaceAssets, viewer, renderFrames } from './surface-edit';
 
 // Actual panel handlers, decoders, SceneLibrary HTTP reads and scene owners.
 // The runner supplies synthetic catalogue/file HTTP responses, not substitutes
 // for controller functions. No production files or browser profile are used.
 document.getElementById('overlay-panel')!.innerHTML = videoModelOverlayPanelHtml;
-document.getElementById('subsurface-host')!.insertAdjacentHTML('beforeend', subsurfacePanelHtml);
 const coordinator = new SceneEffectsCoordinator();
 const messages: { message: string; error: boolean }[] = [];
 const imports: ImportRecord[] = [];
-let library: SceneLibrary, overlay: VideoModelOverlay, subsurface: SubsurfaceTools;
+let library: SceneLibrary, overlay: VideoModelOverlay;
 let foreign: ClippingPlaneCollection | undefined;
 let foreignCleanup: { aliasesBefore: number; releasedAliases: number; remainingAliases: number; detached: boolean; destroyed: boolean } | undefined;
 type BorrowedContent = { _model?: { _clippingPlanes?: object }; innerContents?: readonly BorrowedContent[] };
@@ -38,11 +36,6 @@ const countBorrowers = (collection: object) => {
   }
   return models.size;
 };
-const change = (id: string, value: string | boolean, event = 'change') => {
-  const element = document.getElementById(id) as HTMLInputElement;
-  if (typeof value === 'boolean') element.checked = value; else element.value = value;
-  element.dispatchEvent(new Event(event, { bubbles: true }));
-};
 const clip = (target: { clippingPlanes?: ClippingPlaneCollection }) => {
   const collection = target.clippingPlanes;
   return collection ? { enabled: collection.enabled, length: collection.length, destroyed: collection.isDestroyed(),
@@ -56,8 +49,6 @@ const state = () => ({
   occlusionSource: (document.getElementById('ccOcclusionSource') as HTMLSelectElement).value,
   sourceClipping: api.ready ? clip(syntheticSurfaceAssets().tiles) : null,
   engineeringClipping: api.ready ? clip(syntheticSurfaceAssets().engineering) : null,
-  sectionEnabled: (document.getElementById('sectionEnabled') as HTMLInputElement).checked,
-  sectionOffset: (document.getElementById('sectionOffset') as HTMLInputElement).value,
   foreignBound: api.ready && !!foreign && syntheticSurfaceAssets().tiles.clippingPlanes === foreign,
   foreignDestroyed: foreign?.isDestroyed() ?? null,
   foreignBorrowers: api.ready && foreign ? countBorrowers(foreign) : 0,
@@ -67,18 +58,8 @@ const state = () => ({
 });
 const api = {
   ready: false, failure: '', state, gpu: () => surfaceFixture.gpu(),
-  // Picked points are supplied analytically. Toggle handlers and resource owners
-  // remain the product code, with real Cesium collections and lifecycle.
-  async legacySection(enabled: boolean) {
-    overlay.setPanelActive(false);
-    (subsurface as unknown as { sectionAnchor: Cartesian3 }).sectionAnchor = world(0, 0, 5);
-    change('sectionDirection', 'eastWest'); change('sectionOffset', '17', 'input');
-    change('sectionEnabled', enabled); subsurface.refreshClipping(); await renderFrames(6);
-    return state();
-  },
   async addForeignClip() {
     if (coordinator.leaseCount) throw new Error('Must release AR before foreign-owner scenario');
-    change('sectionEnabled', false); subsurface.refreshClipping();
     foreignCleanup = undefined;
     foreign = new ClippingPlaneCollection({ planes: [new ClippingPlane(Cartesian3.UNIT_X, 3)] });
     syntheticSurfaceAssets().tiles.clippingPlanes = foreign; await renderFrames(4); return state();
@@ -88,8 +69,7 @@ const api = {
     if (!owned || tiles.clippingPlanes !== owned) throw new Error('Fixture no longer owns its foreign clipping collection');
     // This fixture is the foreign owner. Cesium 1.144 destroys the collection
     // in the public tileset setter, but loaded tile-model commands can still
-    // capture its texture. Use the same exact-alias release as SubsurfaceTools
-    // before the setter; the AR rejection itself must never perform this cleanup.
+    // capture its texture. Release aliases before calling the setter.
     const aliasesBefore = countBorrowers(owned), releasedAliases = releaseBorrowedClippingPlanes(tiles, owned);
     owned.enabled = false;
     (tiles as { clippingPlanes?: ClippingPlaneCollection }).clippingPlanes = undefined;
@@ -113,9 +93,7 @@ void (async () => {
   const { tiles, engineering, renderer } = syntheticSurfaceAssets();
   imports.push({ id: 'synthetic-photography', name: 'Synthetic photography', kind: '3D Tiles', resource: tiles, visible: true },
     { id: 'synthetic-engineering', name: 'Synthetic engineering', kind: 'Model', resource: engineering, visible: true });
-  subsurface = new SubsurfaceTools(viewer, () => imports, (message, error = false) => messages.push({ message, error }));
   const managerOwner = {};
-  coordinator.register('subsurface', () => subsurface.suspendExternalSceneEffects());
   coordinator.register('managed-clipping', () => getTemporaryWorksClippingManager(viewer).suspend(managerOwner));
   coordinator.register('surface-edit', () => { renderer.setSuspended(true); return () => renderer.setSuspended(false); });
   overlay = new VideoModelOverlay(viewer, { getImports: () => imports, getRecord: id => library?.records.get(id),

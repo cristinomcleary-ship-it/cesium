@@ -92,7 +92,7 @@ try {
     await page.locator('[data-ec="all-occlusion"]').check(); await page.locator('[data-ec="all-visible"]').uncheck();
     current = await state(); assert.ok(current.flags.every(([, f]) => !f.visible && f.occlusionEnabled));
     await page.locator('[data-ec="all-visible"]').check(); await page.locator('[data-ec="pick"]').check();
-    await page.locator('#openSubsurfacePanel').click(); assert.equal((await state()).picking, false); assert.equal(await page.locator('#engineeringComponentsPanel').isVisible(), false);
+    await page.locator('#openSurfaceEdit').click(); assert.equal((await state()).picking, false); assert.equal(await page.locator('#engineeringComponentsPanel').isVisible(), false);
     await page.locator('#openEngineeringComponents').click(); await page.screenshot({ path: join(out, 'main-workbench-TN021.png') }); return current;
   });
   assert.deepEqual(report.errors, []); assert.deepEqual(await sourceHashes(), report.sourceHashes); report.passed = true;

@@ -1,5 +1,4 @@
 import type { FunctionCenterId } from './functionCenters';
-import type { ManagementModule } from './management/forms';
 import { fieldMachineRisk } from './management/fieldSceneState';
 import { VideoDiagnostics } from './management/videoDiagnostics';
 import { Cartesian2, Cartesian3, Color, ConstantPositionProperty, ConstantProperty, Entity, HeadingPitchRange, ScreenSpaceEventHandler, ScreenSpaceEventType, type Viewer } from 'cesium';
@@ -414,17 +413,17 @@ export class ManagementWorkspace {
     return this.railSafety.ingestPositionSample(input);
   }
 
-  private async openRailSafetyTasks(taskId?: string): Promise<void> {
+  private async openRailSafetyTasks(taskId: string): Promise<void> {
     if (!this.session || !this.data) { this.message('请先登录并读取当前项目。', true); return; }
+    if (!this.data.collections.tasks.some(task => task.id === taskId)) { this.message('任务不可见，请刷新当前项目。', true); return; }
     const keepScene = this.isSceneOpen;
     if (!this.guardNavigation() || !this.railSafety.close()) return;
     const projectId = this.data?.projectId, actorId = this.session.userId;
     if (!this.active) await this.open();
     if (this.disposed || !this.active || this.data?.projectId !== projectId || this.session?.userId !== actorId) return;
-    if (taskId && this.data.collections.tasks.some(task => task.id === taskId)) {
-      if (!keepScene && !this.changeMode('management')) return;
-      this.ui.showRecord('tasks', taskId);
-    } else { if (this.changeMode('management')) this.ui.openTaskList(); }
+    if (!this.data.collections.tasks.some(task => task.id === taskId)) return;
+    if (!keepScene && !this.changeMode('management')) return;
+    this.ui.showRecord('tasks', taskId);
   }
 
   private async openRailSafetyIssue(issueId: string): Promise<void> {
@@ -462,10 +461,10 @@ export class ManagementWorkspace {
     await this.mutateMachinery('machinery.save', recordId, record.revision, { machinery: { ...machinery, visible } });
   }
 
-  async open(defaultScene = true): Promise<void> {
+  async open(): Promise<void> {
     if (this.active || this.workbench.canLeaveWorkbench?.() === false || !this.prepareWorkbenchNavigation()) return;
     this.workbench.onPanelChange?.(false); this.machinery.setPresentation('management'); this.railSafety.setPresentation('management');
-    this.active = true; this.defaultScenePending = defaultScene; this.sceneHostReady = false; this.mode = 'management'; this.ui.setViewMode('management', false); this.ui.setVisible(true); this.syncMachinery();
+    this.active = true; this.defaultScenePending = true; this.sceneHostReady = false; this.mode = 'management'; this.ui.setViewMode('management'); this.ui.setVisible(true); this.syncMachinery();
     this.safety.attachManagementHost({ videoHost: this.ui.videoHost,
       onContext: context => this.updateContext(context), onSpatialSelected: id => this.spatialSelected(id),
       onIssueSelected: id => { if (!this.syncingSelection && this.data?.collections.issues.some(issue => issue.id === id)) this.ui.showRecord('issues', id); },
@@ -478,17 +477,6 @@ export class ManagementWorkspace {
     this.sceneHostReady = true; this.maybeOpenInitialScene();
     this.applyMode(this.mode);
     this.updateContext(this.safety.getManagementContext());
-  }
-
-  /** A direct business shortcut must not be replaced by the automatic initial scene. */
-  async openBusinessModule(module: ManagementModule, tab?: string, isCurrent: () => boolean = () => true): Promise<boolean> {
-    if (this.disposed || !isCurrent()) return false;
-    const navigationRevision = this.ui.getNavigationRevision();
-    if (!this.active) await this.open(false);
-    // Loading the shared scene must not replace a newer tab, project or center choice.
-    if (!this.active || this.disposed || !isCurrent() || navigationRevision !== this.ui.getNavigationRevision()) return false;
-    this.defaultScenePending = false;
-    return this.ui.openBusinessModule(module, tab);
   }
 
   private openFunctionCenter(id: FunctionCenterId): void {
@@ -531,7 +519,7 @@ export class ManagementWorkspace {
     this.refreshAnchors();
     if (!session?.permissions.includes('models')) {
       this.endMeasurement(); this.endAnchorPick(); this.safety.managementPause(); this.mode = 'management';
-      this.workbench.onDisplayMount?.(); this.ui?.setViewMode('management', false); this.safety.setManagementSceneVisible(false);
+      this.workbench.onDisplayMount?.(); this.ui?.setViewMode('management'); this.safety.setManagementSceneVisible(false);
     }
     this.safety.setManagementMediaAccess(!!session?.permissions.includes('media'));
     if (this.ui) this.updateContext(this.safety.getManagementContext());
@@ -710,7 +698,6 @@ export class ManagementWorkspace {
     this.railSafety?.setContext({
       projectId: this.data?.projectId ?? 'safety:project', actorId: this.session?.userId,
       records: this.data?.collections.railSafety ?? [], resources: this.data?.collections.resources ?? [], tasks: this.data?.collections.tasks ?? [],
-      canCreateTask: !!this.session?.permissions.includes('plan'),
       canViewDocuments: sceneProject && !!this.session?.permissions.includes('models') && !!this.session?.permissions.includes('files'),
       canEditDocuments: sceneProject && !!this.session?.permissions.includes('models') && !!this.session?.permissions.includes('files')
         && (['resource', 'field', 'document', 'inspect'] as const).some(permission => this.session!.permissions.includes(permission)),
@@ -761,10 +748,10 @@ export class ManagementWorkspace {
     if (mode === 'scene' && !this.session?.permissions.includes('models')) { this.message('当前账户未获模型访问权限，请在项目成员中配置。',true); return false; }
     if (this.measurement) this.endMeasurement();
     if (this.anchorPicking) this.endAnchorPick();
-    return this.safety.spatial.requestClose(() => { this.applyMode(mode); this.ui.setViewMode(mode, false); });
+    return this.safety.spatial.requestClose(() => { this.applyMode(mode); this.ui.setViewMode(mode); });
   }
   private applyMode(mode: 'management'|'scene'): void {
-    this.mode = mode; this.syncMachinery(); this.workbench.onDisplayMount?.(mode === 'scene' ? this.ui.sceneDisplayHost : undefined); this.ui.setViewMode(mode, false); this.safety.setManagementSceneVisible(mode === 'scene');
+    this.mode = mode; this.syncMachinery(); this.workbench.onDisplayMount?.(mode === 'scene' ? this.ui.sceneDisplayHost : undefined); this.ui.setViewMode(mode); this.safety.setManagementSceneVisible(mode === 'scene');
     if (mode === 'scene' && !this.openedScene && this.safety.debugStats().data && this.safety.getManagementContext().models.length) { this.openedScene = true; this.safety.managementHome(); if (this.selection) this.select(this.selection); }
     if (mode !== 'scene') { this.safety.optimization.close(); this.machinery?.close(); this.railSafety?.close(); }
     for(const entity of this.anchorEntities.values())entity.show=mode==='scene'&&!!this.session?.permissions.includes('models');

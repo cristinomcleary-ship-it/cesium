@@ -35,7 +35,7 @@ try {
   const hostCode = ts.transpileModule(`${declarations.map(node => node.getText(source)).join('\n')}\nreturn { ${names.join(',')}, getImports: ${property('getImports')}, canAccessVideo: ${property('canAccessVideo')}, onExit: ${property('onExit')}, suspendExternalSceneEffects: ${property('suspendExternalSceneEffects')}, suspendLegacySceneEffects: ${legacyIsolation} };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let permissions = { models: true, files: true, media: true }, scheduled = 0;
   const context = { projectId: 'project-a', actorId: 'actor-a', canView: true };
-  let contextRefreshes = 0, photoCanEdit = true, photoValidityRefreshes = 0;
+  let photoCanEdit = true, photoValidityRefreshes = 0;
   const photoInteractionEvents = [];
   const photogrammetryEditor = { activeId: undefined, busy: false,
     cancel() { photoInteractionEvents.push('cancel'); if (this.busy) return false; this.activeId = undefined; return true; },
@@ -81,38 +81,34 @@ try {
   };
   const sceneEffectsCoordinator = new SceneEffectsCoordinator();
   sceneEffectsCoordinator.register('surface-edit', () => surfaceEdits.suspendExternalSceneEffects());
-  const host = new Function('managementWorkspace', 'imports', 'videoModelOverlay', 'viewer', 'scheduleSceneDisplay', 'modelEditor', 'projectLibrary', 'sceneDisplayPanel', 'document', 'surfaceEdits', 'cadLoads', 'sceneEffectsCoordinator', 'refreshSubsurfaceContext', 'photogrammetryEditor', `
+  const host = new Function('managementWorkspace', 'imports', 'videoModelOverlay', 'viewer', 'scheduleSceneDisplay', 'modelEditor', 'projectLibrary', 'sceneDisplayPanel', 'document', 'surfaceEdits', 'cadLoads', 'sceneEffectsCoordinator', 'photogrammetryEditor', `
     let sceneDisplayOverrides = {}, resumeVideoOverlayInteractions;
     let sceneLibraryContextFingerprint = '', sceneLibraryContextRevision = 0;
     let photogrammetryContextFingerprint = '', photogrammetryContextRevision = 0, photogrammetryEditContext;
-    const markupTools = undefined, temporaryWorks = undefined, foundationPitMonitoring = { setDisplayVisibility() {} }, modelQualityTrackers = new Map(), videoArFusion = { invalidateProjection() {} }, modelAppearancePanel = { close() {} };
+    const markupTools = undefined, temporaryWorks = undefined, modelQualityTrackers = new Map(), videoArFusion = { invalidateProjection() {} }, modelAppearancePanel = { close() {} };
     ${hostCode}`)(
-    { getWorkbenchLayerAccess: () => permissions, getWorkbenchMachineryState: () => context, canEditSceneLibraryModels: () => photoCanEdit && permissions.models, setWorkbenchDisplayVisibility() {} }, imports, owner, viewer, () => scheduled++, { select() {}, getSelected: () => undefined, endEditing() {} }, { saveView() {}, render() {} }, { labelsVisible: true }, globalThis.document, surfaceEdits, cadLoads, sceneEffectsCoordinator, () => contextRefreshes++, photogrammetryEditor);
+    { getWorkbenchLayerAccess: () => permissions, getWorkbenchMachineryState: () => context, canEditSceneLibraryModels: () => photoCanEdit && permissions.models, setWorkbenchDisplayVisibility() {} }, imports, owner, viewer, () => scheduled++, { select() {}, getSelected: () => undefined, endEditing() {} }, { saveView() {}, render() {} }, { labelsVisible: true }, globalThis.document, surfaceEdits, cadLoads, sceneEffectsCoordinator, photogrammetryEditor);
   owner.options = { getImports: host.getImports, getRecord: () => undefined, onExit: host.onExit, canAccessVideo: host.canAccessVideo, suspendExternalSceneEffects: host.suspendExternalSceneEffects };
   const initialContextKey = host.getSceneLibraryContextKey();
   assert.equal(host.getSceneLibraryContextKey(), initialContextKey);
-  assert.equal(contextRefreshes, 1, 'unchanged context reads do not rebuild old clipping effects');
   for (const [state, property, changed] of [
     [context, 'projectId', 'project-b'], [context, 'actorId', 'actor-b'], [context, 'canView', false],
     [permissions, 'models', false], [permissions, 'files', false], [permissions, 'media', false],
   ]) {
-    const original = state[property], beforeKey = host.getSceneLibraryContextKey(), beforeRefreshes = contextRefreshes;
+    const original = state[property], beforeKey = host.getSceneLibraryContextKey();
     state[property] = changed;
     const changedKey = host.getSceneLibraryContextKey();
     assert.notEqual(changedKey, beforeKey, `${property} changes invalidate pending scene restores`);
     assert.equal(host.getSceneLibraryContextKey(), changedKey);
-    assert.equal(contextRefreshes, beforeRefreshes + 1, 'each actual context transition refreshes clipping once');
     state[property] = original;
     assert.notEqual(host.getSceneLibraryContextKey(), beforeKey, `${property} returning to its old value must not revive stale restores`);
-    assert.equal(contextRefreshes, beforeRefreshes + 2);
   }
-  const beforeEditContext = host.getPhotogrammetryContextKey(), stableSceneContext = host.getSceneLibraryContextKey(), beforeEditRefreshes = contextRefreshes;
+  const beforeEditContext = host.getPhotogrammetryContextKey(), stableSceneContext = host.getSceneLibraryContextKey();
   photoCanEdit = false;
   assert.notEqual(host.getPhotogrammetryContextKey(), beforeEditContext, 'edit revocation invalidates only pending photography work');
   assert.equal(host.getSceneLibraryContextKey(), stableSceneContext, 'edit-only permission changes preserve ordinary AR and CAD restores');
   photoCanEdit = true;
   assert.notEqual(host.getPhotogrammetryContextKey(), beforeEditContext, 'granting edit again cannot revive stale photography saves');
-  assert.equal(contextRefreshes, beforeEditRefreshes, 'edit-only changes do not churn existing clipping effects');
   const anchor = Cartesian3.fromDegrees(120, 30, 25), base = Transforms.eastNorthUpToFixedFrame(anchor);
   const model = { id: 'restricted-model', name: 'Private model', kind: 'Model', visible: true, resource: { show: false, modelMatrix: Matrix4.clone(base), boundingSphere: new BoundingSphere(anchor, 20), isDestroyed: () => false } };
   const cadLeaf = { show: true, modelMatrix: Matrix4.clone(Matrix4.IDENTITY), isDestroyed: () => false, destroy() {} };

@@ -16,7 +16,7 @@ after(async () => { if (temporary) await rm(temporary, { recursive: true, force:
 function studioFixture({ blocked = false, dirty = false } = {}) {
   const calls = [], nodes = new Map();
   const owner = Object.assign(Object.create(ManagementStudio.prototype), {
-    navigationRevision: 0, module: 'overview', view: 'management', tabs: {}, scrolls: new Map(),
+    module: 'overview', view: 'management', tabs: {}, scrolls: new Map(),
     projectId: 'safety:project', selection: { kind: 'resources', id: 'machine-a' },
     root: { dataset: {} }, options: { onBeforeNavigate: () => !blocked, onViewMode: () => true },
     fieldOperations: { close() {} }, planImporter: { close() {} }, canChangeFieldContext: () => true,
@@ -28,25 +28,26 @@ function studioFixture({ blocked = false, dirty = false } = {}) {
   return { owner, calls, nodes };
 }
 
-test('business center validates routes and preserves selected object identity', () => {
+test('management rejects removed pages and preserves selected object identity on a valid route', () => {
   const f = studioFixture();
   const originalDocument = globalThis.document;
   globalThis.document = { body: { classList: { remove() {} } } };
   try {
-    assert.equal(f.owner.openBusinessModule('unknown'), false);
-    assert.equal(f.owner.openBusinessModule('plan', 'missing'), false);
+    for (const [module, tab] of [['plan','tasks'], ['field','today'], ['field','coordination'], ['resources','equipment'], ['documents','files'], ['inspection','tasks'], ['__proto__','project']]) {
+      assert.equal(f.owner.changeModule(module, tab, true), false);
+    }
     assert.deepEqual(f.calls, []);
-    assert.equal(f.owner.openBusinessModule('plan', 'tasks'), true);
-    assert.equal(f.owner.module, 'plan');
-    assert.equal(f.owner.tabs.plan, 'tasks');
+    assert.equal(f.owner.changeModule('field', 'checks', true), true);
+    assert.equal(f.owner.module, 'field');
+    assert.equal(f.owner.tabs.field, 'checks');
     assert.deepEqual(f.owner.selection, { kind: 'resources', id: 'machine-a' });
   } finally { globalThis.document = originalDocument; }
 });
 
-test('host and unsaved-form guards retain the current page when a shortcut cannot leave', () => {
+test('host and unsaved-form guards retain the current page on a blocked route', () => {
   for (const options of [{ blocked: true }, { dirty: true }]) {
     const f = studioFixture(options);
-    assert.equal(f.owner.openBusinessModule('plan', 'tasks'), false);
+    assert.equal(f.owner.changeModule('field', 'checks', true), false);
     assert.equal(f.owner.module, 'overview');
     assert.deepEqual(f.calls, []);
     if (options.dirty) assert.equal(typeof f.owner.pendingLeave, 'function');
@@ -70,68 +71,9 @@ test('project selection is guarded and a deferred switch retains its chosen proj
   }
 });
 
-test('direct business shortcuts disable the automatic initial scene and keep one workspace', async () => {
-  const calls = [];
-  const owner = Object.assign(Object.create(ManagementWorkspace.prototype), {
-    disposed: false, active: false, defaultScenePending: true,
-    async open(defaultScene) { calls.push(['open', defaultScene]); this.active = true; },
-    ui: { getNavigationRevision: () => 0, openBusinessModule(module, tab) { calls.push(['route', module, tab]); return true; } },
-  });
-  assert.equal(await owner.openBusinessModule('resources', 'equipment'), true);
-  assert.equal(owner.defaultScenePending, false);
-  assert.deepEqual(calls, [['open', false], ['route', 'resources', 'equipment']]);
-  calls.length = 0;
-  await owner.openBusinessModule('documents', 'files');
-  assert.deepEqual(calls, [['route', 'documents', 'files']]);
-});
-
-test('expired business requests neither open a workspace nor replace a newer route after loading', async () => {
-  const calls = [];
-  let current = false, finishOpen;
-  const owner = Object.assign(Object.create(ManagementWorkspace.prototype), {
-    disposed: false, active: false, defaultScenePending: true,
-    async open() { calls.push('open'); this.active = true; await new Promise(resolve => { finishOpen = resolve; }); },
-    ui: { getNavigationRevision: () => 0, openBusinessModule() { calls.push('route'); return true; } },
-  });
-  assert.equal(await owner.openBusinessModule('plan', 'tasks', () => current), false);
-  assert.deepEqual(calls, []);
-  current = true;
-  const result = owner.openBusinessModule('plan', 'tasks', () => current);
-  current = false;
-  finishOpen();
-  assert.equal(await result, false);
-  assert.deepEqual(calls, ['open']);
-});
-
-test('a user business choice made while the shared workspace opens wins over the older shortcut', async () => {
-  const f = studioFixture(), originalDocument = globalThis.document;
-  let finishOpen;
-  globalThis.document = { body: { classList: { remove() {} } } };
-  const owner = Object.assign(Object.create(ManagementWorkspace.prototype), {
-    disposed: false, active: false, defaultScenePending: true, ui: f.owner,
-    async open() { this.active = true; await new Promise(resolve => { finishOpen = resolve; }); },
-  });
-  try {
-    const older = owner.openBusinessModule('plan', 'tasks');
-    assert.equal(f.owner.openBusinessModule('documents', 'files'), true);
-    finishOpen();
-    assert.equal(await older, false);
-    assert.equal(f.owner.module, 'documents');
-    assert.equal(f.owner.tabs.documents, 'files');
-    assert.equal(f.owner.tabs.plan, undefined);
-  } finally { globalThis.document = originalDocument; }
-});
-
-test('mode sync does not invalidate pending navigation but an explicit mode choice does', () => {
-  const f = studioFixture(), originalDocument = globalThis.document;
-  globalThis.document = { body: { classList: { toggle() {} } } };
-  try {
-    const before = f.owner.getNavigationRevision();
-    f.owner.setViewMode('scene', false);
-    assert.equal(f.owner.getNavigationRevision(), before);
-    f.owner.setViewMode('management');
-    assert.equal(f.owner.getNavigationRevision(), before + 1);
-  } finally { globalThis.document = originalDocument; }
+test('former desktop business shortcuts cannot be invoked directly', () => {
+  assert.equal(ManagementStudio.prototype.openBusinessModule, undefined);
+  assert.equal(ManagementWorkspace.prototype.openBusinessModule, undefined);
 });
 
 test('center exits run the existing permission and draft checks before revealing navigation', () => {

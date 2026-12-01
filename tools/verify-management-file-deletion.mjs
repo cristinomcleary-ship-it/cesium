@@ -50,8 +50,8 @@ try {
   });
   await page.goto(base + '/tools/fixtures/management-studio-ui.html');
   await page.waitForFunction(() => window.ui?.getSnapshot());
-  await page.evaluate(() => window.ui.changeModule('documents', 'attachments', true));
-  assert.equal(await page.locator('[data-mg-tab="attachments"]').textContent(), '上传文件');
+  assert.equal(await page.evaluate(() => window.ui.changeModule('documents', 'attachments', true)), false);
+  assert.equal(await page.locator('#mg-workspace').getAttribute('data-module'), 'overview');
   const open = async id => { await page.evaluate(id => window.ui.showRecord('evidence', id), id); await page.locator(`[data-mg-action="file-delete"][data-id="${id}"]`).waitFor(); };
   await open('referenced'); await page.locator('[data-mg-action="file-delete"][data-id="referenced"]').click();
   await page.waitForFunction(() => document.querySelector('[data-mg-file-feedback="referenced"]')?.textContent.includes('仍被施工任务引用'));
@@ -64,7 +64,6 @@ try {
   await page.locator('[data-mg-action="file-cleanup-retry"]').waitFor();
   assert.ok((await page.locator('#mg-workspace').innerText()).includes('本地文件清理未完成'));
   await page.reload(); await page.waitForFunction(() => window.ui?.getSnapshot());
-  await page.evaluate(() => window.ui.changeModule('documents', 'attachments', true));
   await page.locator('[data-mg-action="file-cleanup-retry"][data-id="pending"]').waitFor();
   assert.ok(!await page.evaluate(() => window.ui.getSnapshot().collections.evidence.some(file => file.id === 'pending')), 'Reload restores the cleanup notice without resurrecting the deleted file');
   await page.evaluate(() => {

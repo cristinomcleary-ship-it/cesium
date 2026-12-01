@@ -55,14 +55,11 @@ import { ModelAppearancePanel } from "./modelAppearancePanel";
 import { PhotogrammetryEditor } from "./photogrammetryEditor";
 import { beginPickPlacement, getPlacementPreviewPosition, createAnchoredModelMatrix, fetchGlbPlacementBounds, type ModelPlacementBounds } from "./modelPlacement";
 import { gaussKrugerToWgs84, inferredZoneNumber, parseLongitude, type GaussAxisOrder, type GaussEllipsoid } from "./coordinateUtils";
-import { SubsurfaceTools, subsurfacePanelHtml } from "./subsurfaceTools";
+import { recoverSceneClipping } from "./destroyedClippingRecovery";
 import { SurfaceEditController } from "./surfaceEditController";
 import { SceneEffectsCoordinator } from "./sceneEffectsCoordinator";
 import { EngineeringComponentsController } from "./engineeringComponents/controller";
-import { ConstructionProgressController } from './constructionProgress/controller';
-import { EngineeringHologramController } from './engineeringHologram/controller';
 import { ModelContactOcclusionController } from './modelContactOcclusion/controller';
-import { FoundationPitMonitoring, foundationPitMonitoringPanelHtml } from "./foundationPitMonitoring";
 import { ThreeDReport, threeDReportPanelHtml, threeDReportStageHtml } from "./threeDReport";
 import { MarkupTools, markupPanelHtml } from "./markupTools";
 import {
@@ -104,8 +101,6 @@ import { prepareWorkbenchLeave } from './workbenchNavigation';
 let temporaryWorks: TemporaryWorksPanel | undefined;
 let surfaceEdits: SurfaceEditController | undefined;
 let engineeringComponents: EngineeringComponentsController | undefined;
-let constructionProgress: ConstructionProgressController | undefined;
-let engineeringHologram: EngineeringHologramController | undefined;
 let modelContactOcclusion: ModelContactOcclusionController | undefined;
 let sceneDisplayPanel: SceneDisplayPanel | undefined;
 let functionCenters: FunctionCentersController | undefined;
@@ -134,7 +129,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="tab" data-tab="gis" data-label="GIS 数据" data-menu-icon="◎">GIS 数据</button>
         <button class="tab" data-tab="videoar" data-label="视频 AR" data-menu-icon="◉">视频 AR</button>
         <button class="tab" data-tab="markup" data-label="标绘" data-menu-icon="✎">标绘</button>
-        <button class="tab" data-tab="monitoring" data-label="基坑监测" data-menu-icon="▥">基坑监测</button>
         <button class="tab" data-tab="report" data-label="3维汇报" data-menu-icon="▣">3维汇报</button>
       </nav>
       <button id="openSafetyWorkspace" class="text-button safety-entry-button" type="button">现场工作台</button>
@@ -173,7 +167,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
           <div class="digital-twin-sidebar__heading">
             <small>DIGITAL TWIN DATA CENTER</small>
             <strong>项目总览与统一数据中心</strong>
-            <p>汇总工程图层、标绘、基坑监测、隐蔽档案和3维汇报；原业务数据仍由各自模块安全管理。</p>
+            <p>汇总工程图层、标绘和3维汇报；原业务数据仍由各自模块安全管理。</p>
           </div>
           <details open>
             <summary>项目资料</summary>
@@ -191,9 +185,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             <article><strong id="digitalTwinLayerCount">0</strong><span>工程图层</span></article>
             <article><strong id="digitalTwinVisibleCount">0</strong><span>当前显示</span></article>
             <article><strong id="digitalTwinMarkupCount">0</strong><span>标绘对象</span></article>
-            <article><strong id="digitalTwinPitCount">0</strong><span>基坑模型</span></article>
             <article class="warning"><strong id="digitalTwinAlertCount">0</strong><span>活动预警</span></article>
-            <article><strong id="digitalTwinArchiveCount">0</strong><span>隐蔽档案</span></article>
           </div>
           <button class="primary digital-twin-open-overview" id="openDigitalTwinOverview">打开全屏项目总览</button>
           <button class="secondary" id="exportDigitalTwinCatalog">导出数据目录</button>
@@ -319,7 +311,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         ${videoModelOverlayPanelHtml}
         <div hidden style="display:none" aria-hidden="true">${videoArFusionPanelHtml.replace('data-panel="videoar"', 'data-panel="legacyvideoar"')}</div>
         ${markupPanelHtml}
-        ${foundationPitMonitoringPanelHtml}
         ${threeDReportPanelHtml}
       </main>
       </div>
@@ -333,7 +324,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       ${electronicSandTableStageHtml}
       <div class="topbar">
         <span id="coords">经度 -- · 纬度 -- · 高程 --</span>
-        <div class="map-controls"><label>底图<select id="basemap"><option value="street">街道图</option><option value="satellite">Esri 卫星影像</option><option value="custom">自定义卫星底图</option><option value="local">本地影像文件</option><option value="none">无底图</option></select></label><button id="openSubsurfacePanel" title="地下工程">⛏</button><button id="configureBasemap" title="设置底图">⚙</button><button id="homeView" title="返回初始视角">⌂</button></div>
+        <div class="map-controls"><label>底图<select id="basemap"><option value="street">街道图</option><option value="satellite">Esri 卫星影像</option><option value="custom">自定义卫星底图</option><option value="local">本地影像文件</option><option value="none">无底图</option></select></label><button id="configureBasemap" title="设置底图">⚙</button><button id="homeView" title="返回初始视角">⌂</button></div>
       </div>
       <div id="customBasemapPanel" class="basemap-panel hidden">
         <div class="basemap-panel-title"><strong>自定义卫星底图</strong><button id="closeBasemapPanel" title="关闭">×</button></div>
@@ -355,7 +346,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="primary" id="applyLocalBasemap">读取并应用</button>
         <p class="hint">文件只在当前页面本地读取，不上传。关闭或刷新页面后需重新选择。</p>
       </div>
-      ${subsurfacePanelHtml}
       <div id="surfaceEditPanel" class="surface-edit-panel hidden"></div>
       <div id="modelPlacementPrompt" class="model-placement-prompt" hidden role="status"><span>请在场景中点击模型放置位置，可先移动或缩放视图。Esc 取消。</span><button id="cancelModelPlacement" type="button">取消放置</button></div>
       <div id="modelTools" class="model-tools hidden">
@@ -664,7 +654,6 @@ let safetyWorkspaceLoading: Promise<SafetyWorkspace> | undefined;
 let managementWorkspace: ManagementWorkspace | undefined;
 let managementWorkspaceLoading: Promise<ManagementWorkspace> | undefined;
 let sceneLibraryContextFingerprint = '', sceneLibraryContextRevision = 0;
-let refreshSubsurfaceContext: (() => void) | undefined;
 let projectLibrary: SceneLibrary | undefined;
 let videoModelOverlay: VideoModelOverlay | undefined;
 let photogrammetryEditor: PhotogrammetryEditor | undefined;
@@ -728,8 +717,7 @@ function toast(message: string, error = false) {
   window.setTimeout(() => { element.className = ""; }, 3600);
 }
 
-// Owners register after construction, so early AR callbacks cannot reach a
-// not-yet-initialized SubsurfaceTools binding. Both AR systems share these leases.
+// Owners register after construction. Both AR systems share these leases.
 const sceneEffectsCoordinator = new SceneEffectsCoordinator();
 function acquireArSceneEffects(): () => void {
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) throw new Error('摄影位置正在保存，请完成后再进入 AR。');
@@ -817,8 +805,6 @@ videoModelOverlay = new VideoModelOverlay(viewer, {
     };
     try {
       restores.push(modelEditor.suspendInteractions());
-      restores.push(subsurfaceTools.suspendInteractions());
-      restores.push(foundationPitMonitoring.suspendInteractions());
       const resumeMarkup = markupTools?.suspendInteractions();
       if (resumeMarkup) restores.push(resumeMarkup);
       resumeVideoOverlayInteractions = resume;
@@ -875,7 +861,7 @@ photogrammetryEditor = new PhotogrammetryEditor(viewer, document.body, {
     const release = () => { for (const restore of restores.splice(0).reverse()) { try { restore(); } catch (error) { console.warn('[Photography editor] Restore failed', error); } } };
     try {
       restores.push(sceneEffectsCoordinator.acquire());
-      restores.push(modelEditor.suspendInteractions(), subsurfaceTools.suspendInteractions(), foundationPitMonitoring.suspendInteractions());
+      restores.push(modelEditor.suspendInteractions());
       const markup = markupTools?.suspendInteractions(); if (markup) restores.push(markup);
       return release;
     } catch (error) { release(); throw error; }
@@ -884,17 +870,11 @@ photogrammetryEditor = new PhotogrammetryEditor(viewer, document.body, {
   onCommitted: id => {
     modelQualityTrackers.get(id)?.invalidateView();
     videoArFusion.invalidateProjection('photogrammetry-transform-changed');
-    subsurfaceTools.refreshClipping();
     renderLayers(); viewer.scene.requestRender();
   },
   notify: toast,
 });
 onPageDispose(() => photogrammetryEditor?.dispose());
-const leavePhotographyForSubsurface = (event: Event) => {
-  if (!finishPhotogrammetryPreview()) { event.preventDefault(); event.stopImmediatePropagation(); }
-};
-$('#openSubsurfacePanel').addEventListener('click', leavePhotographyForSubsurface, true);
-onPageDispose(() => $('#openSubsurfacePanel').removeEventListener('click', leavePhotographyForSubsurface, true));
 // Keep a failed first-save ID associated with these files. Retrying from the AR
 // panel must recover the same upload/record, including a lost success response.
 let videoOverlaySaveDraft: { id: string; files: Record<string, File> } | undefined;
@@ -1134,7 +1114,7 @@ window.addEventListener("keydown", event => {
 function beginModelEditing(item: ImportRecord): void {
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) { toast('请等待摄影位置保存完成。', true); return; }
   surfaceEdits?.close();
-  engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close();
+  engineeringComponents?.close();
   if (modelLoadBusy || videoModelOverlay?.active || !isImportAllowed(item) || item.kind !== "Model") return;
   if (!isImportDisplayed(item)) { toast("请先显示模型，再调整位置", true); return; }
   modelAppearancePanel.close();
@@ -1156,7 +1136,7 @@ function beginPhotogrammetryEditing(item: ImportRecord): void {
   if (modelLoadBusy || modelPlacementPending || photogrammetryEditor?.busy) { toast('请先完成当前模型操作。', true); return; }
   if (temporaryWorks?.close() === false) return;
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) return;
-  surfaceEdits?.close(); engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
+  surfaceEdits?.close(); engineeringComponents?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
   // AR may own a temporary matrix. Recover the map matrix before taking the edit snapshot.
   videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
   photogrammetryEditContext = getPhotogrammetryContextKey();
@@ -1290,7 +1270,6 @@ function removeImport(item: ImportRecord) {
   if (modelAppearancePanel.activeId === item.id) modelAppearancePanel.close();
   if(modelEditor.getSelected()?.id===item.id && modelPlacementPending)modelLoadController?.abort();
   modelPlacementBounds.delete(item.id);
-  subsurfaceTools.detachImport(item);
   if (item.kind === "3D Tiles") {
     disposeModelQuality(item.id, item.resource as Cesium3DTileset);
     videoArFusion.invalidateProjection("model-removed");
@@ -1306,7 +1285,6 @@ function removeImport(item: ImportRecord) {
   }
   const removeIndex = imports.indexOf(item);
   if (removeIndex >= 0) imports.splice(removeIndex, 1);
-  subsurfaceTools.refreshClipping();
   renderLayers();
   toast(`已移除 ${item.name}`);
 }
@@ -1323,7 +1301,6 @@ function addImport(
   imports.push(item);
   try {
     if (kind === "3D Tiles") { trackModelQuality(id, name, resource as Cesium3DTileset); videoArFusion.invalidateProjection("model-added-or-restored"); }
-    subsurfaceTools?.refreshClipping();
     renderLayers();
   } catch (error) {
     const index = imports.indexOf(item); if (index >= 0) imports.splice(index, 1);
@@ -1413,43 +1390,12 @@ async function cacheGisBoundingSphere(
   }
 }
 
-const subsurfaceTools = new SubsurfaceTools(viewer, () => imports.filter(isImportAllowed), toast);
-// Release runs in reverse: new surfaces, managed clips, then old underground
-// effects. Old target leases keep their priority throughout that handoff.
-sceneEffectsCoordinator.register('subsurface', () => subsurfaceTools.suspendExternalSceneEffects());
 const arManagedClippingOwner = {};
 sceneEffectsCoordinator.register('managed-clipping', () => getTemporaryWorksClippingManager(viewer).suspend(arManagedClippingOwner));
-refreshSubsurfaceContext = () => subsurfaceTools.refreshClipping();
-const foundationPitMonitoring = new FoundationPitMonitoring(viewer, toast);
 let markupTools: MarkupTools | null = null;
 try {
   markupTools = new MarkupTools(viewer, toast, {
-    prepareForDrawing: () => {
-      let resumeModelEditing: () => void = () => undefined;
-      let resumeSubsurfaceInteraction: () => void = () => undefined;
-      let resumeFoundationPitInteraction: () => void = () => undefined;
-      const subsurfacePanel = $("#subsurfacePanel");
-      const subsurfacePanelWasHidden = subsurfacePanel.classList.contains("hidden");
-      let restored = false;
-      const restoreAll = () => {
-        if (restored) return;
-        restored = true;
-        if (!subsurfacePanelWasHidden) subsurfacePanel.classList.remove("hidden");
-        try { resumeFoundationPitInteraction(); } catch (error) { console.warn("[Markup] Unable to restore pit interaction", error); }
-        try { resumeSubsurfaceInteraction(); } catch (error) { console.warn("[Markup] Unable to restore subsurface interaction", error); }
-        try { resumeModelEditing(); } catch (error) { console.warn("[Markup] Unable to restore model interaction", error); }
-      };
-      try {
-        resumeModelEditing = modelEditor.suspendInteractions();
-        resumeSubsurfaceInteraction = subsurfaceTools.suspendInteractions();
-        resumeFoundationPitInteraction = foundationPitMonitoring.suspendInteractions();
-        subsurfacePanel.classList.add("hidden");
-      } catch (error) {
-        restoreAll();
-        throw error;
-      }
-      return restoreAll;
-    },
+    prepareForDrawing: () => modelEditor.suspendInteractions(),
   });
 } catch (error) {
   console.error("[Markup] Module initialization failed without affecting the engineering scene", error);
@@ -1500,19 +1446,8 @@ try {
       }
     }
   },
-    prepareForPicking: () => {
-      subsurfaceTools.cancelActiveInteraction();
-      modelEditor.select(null);
-      $("#subsurfacePanel").classList.add("hidden");
-    },
-    beginSession: () => {
-      const resumeModelEditing = modelEditor.suspendInteractions();
-      const resumeSubsurfaceInteraction = subsurfaceTools.suspendInteractions();
-      return () => {
-        resumeSubsurfaceInteraction();
-        resumeModelEditing();
-      };
-    },
+    prepareForPicking: () => modelEditor.select(null),
+    beginSession: () => modelEditor.suspendInteractions(),
   });
 } catch (error) {
   console.error("[3D report] Module initialization failed without affecting the engineering scene", error);
@@ -1523,7 +1458,7 @@ try {
   }
   const status = document.getElementById("reportStatus");
   if (status) {
-    status.textContent = "3维汇报模块初始化失败；CAD、倾斜摄影、底图、基坑等现有功能不受影响。";
+    status.textContent = "3维汇报模块初始化失败；CAD、倾斜摄影、底图等现有功能不受影响。";
     status.classList.add("error");
   }
 }
@@ -1674,8 +1609,6 @@ temporaryWorks = new TemporaryWorksPanel({
     const restore = () => { for (const resume of restores.splice(0).reverse()) resume(); };
     try {
       restores.push(modelEditor.suspendInteractions());
-      restores.push(subsurfaceTools.suspendInteractions());
-      restores.push(foundationPitMonitoring.suspendInteractions());
     } catch (error) { restore(); throw error; }
     return restore;
   },
@@ -1718,8 +1651,6 @@ try {
       };
       try {
         restores.push(modelEditor.suspendInteractions());
-        restores.push(subsurfaceTools.suspendInteractions());
-        restores.push(foundationPitMonitoring.suspendInteractions());
         const markup = markupTools?.suspendInteractions(); if (markup) restores.push(markup);
       } catch (error) { restore(); throw error; }
       return restore;
@@ -1734,14 +1665,13 @@ try {
   catch (error) { controller.destroy(); surfaceEdits = undefined; throw error; }
   const entry = document.createElement('button'); entry.type = 'button'; entry.id = 'openSurfaceEdit'; entry.textContent = '地表编辑';
   entry.title = '地表开挖、土体补面与局部压平';
-  document.querySelector('.map-controls')?.insertBefore(entry, $("#openSubsurfacePanel"));
+  document.querySelector('.map-controls')?.insertBefore(entry, $("#configureBasemap"));
   entry.addEventListener('click', () => {
     if (!finishPhotogrammetryPreview()) return;
     videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
-    $("#subsurfacePanel").classList.add('hidden'); surfaceEdits?.open();
+    surfaceEdits?.open();
   });
   document.querySelector('.tabs')?.addEventListener('click', () => surfaceEdits?.close());
-  $("#openSubsurfacePanel").addEventListener('click', () => surfaceEdits?.close());
   onPageDispose(() => { try { controller.destroy(); } finally { unregisterEffects(); entry.remove(); } });
 } catch (error) { console.error('[Surface edit] Initialization failed without modifying the existing scene', error); }
 
@@ -1797,11 +1727,11 @@ try {
       });
     },
     canPick: () => !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen
-      && !document.body.classList.contains('workbench-machinery-open') && !markupTools?.hasActiveInteraction && !foundationPitMonitoring.hasActiveInteraction,
+      && !document.body.classList.contains('workbench-machinery-open') && !markupTools?.hasActiveInteraction,
     beginInteractionSession: () => {
       const restores: Array<() => void> = [];
       const restore = () => { for (const release of restores.splice(0).reverse()) { try { release(); } catch (error) { console.warn('[Engineering components] Interaction restore failed', error); } } };
-      try { restores.push(modelEditor.suspendInteractions()); restores.push(subsurfaceTools.suspendInteractions()); restores.push(foundationPitMonitoring.suspendInteractions()); const release = markupTools?.suspendInteractions(); if (release) restores.push(release); }
+      try { restores.push(modelEditor.suspendInteractions()); const release = markupTools?.suspendInteractions(); if (release) restores.push(release); }
       catch (error) { restore(); throw error; }
       return restore;
     },
@@ -1812,53 +1742,18 @@ try {
   try { unregister = sceneEffectsCoordinator.register('engineering-components', () => controller.suspendExternalSceneEffects()); }
   catch (error) { controller.dispose(); engineeringComponents = undefined; throw error; }
   const entry = document.createElement('button'); entry.type = 'button'; entry.id = 'openEngineeringComponents'; entry.textContent = '工程构件';
-  document.querySelector('.map-controls')?.insertBefore(entry, $('#openSubsurfacePanel'));
+  document.querySelector('.map-controls')?.insertBefore(entry, $('#configureBasemap'));
   entry.addEventListener('click', () => {
     void ensureManagementWorkspace().then(() => {
       if (!finishPhotogrammetryPreview()) return;
-      surfaceEdits?.close(); $('#subsurfacePanel').classList.add('hidden'); controller.open();
+      surfaceEdits?.close(); controller.open();
     }).catch(error => toast(error instanceof Error ? error.message : String(error), true));
   });
   document.querySelector('.tabs')?.addEventListener('click', () => controller.close());
-  $('#openSubsurfacePanel').addEventListener('click', () => controller.close());
   document.getElementById('openSurfaceEdit')?.addEventListener('click', () => controller.close());
   onPageDispose(() => { unregister(); controller.dispose(); entry.remove(); });
   if (import.meta.env.DEV) Object.assign(window, { __engineeringComponents: controller, __modelContactOcclusion: contact });
 } catch (error) { console.error('[Engineering components] Initialization failed without modifying the existing scene', error); }
-
-// New engineering business views share verified identities; old controllers retain scene ownership.
-if (engineeringComponents) try {
-  const engineering = engineeringComponents;
-  const progress = new ConstructionProgressController({ viewer, engineering, toast,
-    openEngineering: () => engineering.open(),
-    openHologram: () => { progress.panel.close(); engineering.setBusinessPicking(false); engineeringHologram?.open(); },
-    changed: () => engineeringHologram?.synchronize(),
-  });
-  constructionProgress = progress;
-  const hologram = new EngineeringHologramController({ viewer, getBinding: () => progress.businessContext, toast });
-  engineeringHologram = hologram;
-  const unregisterProgress = sceneEffectsCoordinator.register('construction-progress', () => progress.suspendExternalSceneEffects());
-  const unregisterHologram = sceneEffectsCoordinator.register('engineering-hologram', () => hologram.suspendExternalSceneEffects());
-  const progressEntry = document.createElement('button'); progressEntry.type = 'button'; progressEntry.id = 'openConstructionProgress'; progressEntry.textContent = '施工进度';
-  const hologramEntry = document.createElement('button'); hologramEntry.type = 'button'; hologramEntry.id = 'openEngineeringHologram'; hologramEntry.textContent = '结构全息';
-  document.querySelector('.map-controls')?.insertBefore(progressEntry, $('#openSubsurfacePanel'));
-  document.querySelector('.map-controls')?.insertBefore(hologramEntry, $('#openSubsurfacePanel'));
-  const open = (kind: 'progress' | 'hologram') => { void ensureManagementWorkspace().then(() => {
-    if (!finishPhotogrammetryPreview()) return;
-    surfaceEdits?.close(); $('#subsurfacePanel').classList.add('hidden'); engineering.close();
-    if (kind === 'progress') { hologram.panel.element.hidden = true; progress.open(); } else { progress.panel.close(); hologram.open(); }
-  }).catch(error => toast(error instanceof Error ? error.message : String(error), true)); };
-  progressEntry.addEventListener('click', () => open('progress')); hologramEntry.addEventListener('click', () => open('hologram'));
-  const close = () => { progress.close(); hologram.close(); };
-  document.querySelector('.tabs')?.addEventListener('click', close);
-  $('#openSubsurfacePanel').addEventListener('click', close); document.getElementById('openSurfaceEdit')?.addEventListener('click', close);
-  onPageDispose(() => { unregisterHologram(); unregisterProgress(); hologram.dispose(); progress.dispose(); progressEntry.remove(); hologramEntry.remove(); });
-  if (import.meta.env.DEV) Object.assign(window, { __constructionProgress: progress, __engineeringHologram: hologram });
-} catch (error) {
-  engineeringHologram?.dispose(); constructionProgress?.dispose(); engineeringHologram = undefined; constructionProgress = undefined;
-  console.error('[Engineering business] Initialization failed; existing platform remains available', error);
-}
-
 
 try {
   sandTableFacilities = new SandTableFacilities(viewer, {
@@ -1876,8 +1771,6 @@ try {
       };
       try {
         resumes.push(modelEditor.suspendInteractions());
-        resumes.push(subsurfaceTools.suspendInteractions());
-        resumes.push(foundationPitMonitoring.suspendInteractions());
         const resumeMarkup = markupTools?.suspendInteractions();
         if (resumeMarkup) resumes.push(resumeMarkup);
       } catch (error) {
@@ -2018,53 +1911,6 @@ function digitalTwinBusinessInputs(): BusinessRecordInput[] {
       updatedAt: item.updatedAt,
       tags: ["标绘", DIGITAL_TWIN_MARKUP_LABELS[item.kind] ?? item.kind],
       metadata: { module: "markup", kind: item.kind, visible: item.visible },
-    });
-  }
-
-  const pitSnapshot = foundationPitMonitoring.getOverviewSnapshot();
-  for (const item of pitSnapshot.items) {
-    records.push({
-      id: `pit:${item.id}`,
-      name: item.name,
-      type: "monitoring",
-      status: item.alarmCount > 0 ? "open" : "in-progress",
-      projectId: DIGITAL_TWIN_PROJECT_ID,
-      ...(item.updatedAt ? { recordedAt: item.updatedAt, updatedAt: item.updatedAt } : {}),
-      tags: ["基坑监测", item.enclosureType],
-      metadata: {
-        module: "foundationPit",
-        visible: item.visible,
-        enclosureType: item.enclosureType,
-        monitoringCount: item.monitoringCount,
-        normalCount: item.normalCount,
-        warningCount: item.warningCount,
-        alarmCount: item.alarmCount,
-        unmeasuredCount: item.unmeasuredCount,
-      },
-    });
-  }
-
-  const archiveSnapshot = subsurfaceTools.getArchiveOverviewSnapshot();
-  for (const item of archiveSnapshot.items) {
-    records.push({
-      id: `archive:${item.id}`,
-      name: item.name,
-      type: "inspection",
-      status: "closed",
-      projectId: DIGITAL_TWIN_PROJECT_ID,
-      recordedAt: item.updatedAt,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      tags: ["隐蔽工程", "坐标档案"],
-      metadata: {
-        module: "hiddenWorkArchive",
-        location: item.location,
-        longitude: item.longitude,
-        latitude: item.latitude,
-        altitude: item.altitude,
-        beforePhotoCount: item.beforePhotoCount,
-        afterPhotoCount: item.afterPhotoCount,
-      },
     });
   }
 
@@ -2215,37 +2061,6 @@ function businessOverviewRecord(record: DigitalTwinBusinessRecord): DigitalTwinR
       tags: record.tags,
     };
   }
-  if (record.id.startsWith("pit:")) {
-    const alarmCount = metadataNumber(record, "alarmCount");
-    const warningCount = metadataNumber(record, "warningCount");
-    const enclosureType = typeof record.metadata.enclosureType === "string" ? record.metadata.enclosureType : "基坑围护";
-    return {
-      id: `catalog:business:${record.id}`,
-      name: record.name,
-      type: "monitoring",
-      typeLabel: "基坑监测",
-      health: alarmCount > 0 ? "alarm" : warningCount > 0 ? "warning" : "healthy",
-      description: `${enclosureType} · ${metadataNumber(record, "monitoringCount")} 项监测`,
-      source: "基坑监测模块",
-      updatedAt: record.updatedAt,
-      visible: metadataBoolean(record, "visible"),
-      tags: record.tags,
-    };
-  }
-  if (record.id.startsWith("archive:")) {
-    const location = typeof record.metadata.location === "string" && record.metadata.location ? record.metadata.location : "未填写位置说明";
-    return {
-      id: `catalog:business:${record.id}`,
-      name: record.name,
-      type: "archive",
-      typeLabel: "隐蔽工程档案",
-      health: "healthy",
-      description: `${location} · 前/后照片 ${metadataNumber(record, "beforePhotoCount")}/${metadataNumber(record, "afterPhotoCount")} 张`,
-      source: "隐蔽工程档案",
-      updatedAt: record.updatedAt,
-      tags: record.tags,
-    };
-  }
   if (record.id.startsWith("progress:")) {
     const progress = metadataNumber(record, "progress");
     const delayed = metadataBoolean(record, "delayed", false);
@@ -2319,15 +2134,14 @@ function buildDigitalTwinOverviewSnapshot(): DigitalTwinOverviewSnapshot {
     .filter((resource) => resource.type !== "Drone Video")
     .map(dataResourceOverviewRecord);
   const businessRecords = digitalTwinDataCenter.queryBusinessRecords({ projectId: DIGITAL_TWIN_PROJECT_ID }).map(businessOverviewRecord);
-  const pitSnapshot = foundationPitMonitoring.getOverviewSnapshot();
   const projectControlSnapshot = sandTableProjectControl?.getOverviewSnapshot();
   const activeControlRisks = projectControlSnapshot?.risks.filter((risk) => risk.status === "open" || risk.status === "handling") ?? [];
   const today = currentLocalDateKey();
   const controlRiskAlarms = activeControlRisks.filter((risk) => risk.level === "critical" || risk.dueDate < today).length;
   const controlRiskWarnings = activeControlRisks.length - controlRiskAlarms;
   const delayedTasks = projectControlSnapshot?.delayedTasks ?? 0;
-  const criticalAlerts = pitSnapshot.alarm + controlRiskAlarms + delayedTasks;
-  const warningAlerts = pitSnapshot.warning + controlRiskWarnings;
+  const criticalAlerts = controlRiskAlarms + delayedTasks;
+  const warningAlerts = controlRiskWarnings;
   const activeAlerts = criticalAlerts + warningAlerts;
   return {
     projectName: project?.name || "当前工程数字孪生项目",
@@ -2338,7 +2152,7 @@ function buildDigitalTwinOverviewSnapshot(): DigitalTwinOverviewSnapshot {
       critical: criticalAlerts,
       warning: warningAlerts,
       message: activeAlerts
-        ? `基坑监测 ${pitSnapshot.alarm + pitSnapshot.warning} 项、延期任务 ${delayedTasks} 项、活动风险 ${activeControlRisks.length} 项需要关注。`
+        ? `延期任务 ${delayedTasks} 项、活动风险 ${activeControlRisks.length} 项需要关注。`
         : "当前没有活动预警。",
     },
   };
@@ -2346,17 +2160,13 @@ function buildDigitalTwinOverviewSnapshot(): DigitalTwinOverviewSnapshot {
 
 function updateDigitalTwinSidebar() {
   const markupSnapshot = markupTools?.getOverviewSnapshot();
-  const pitSnapshot = foundationPitMonitoring.getOverviewSnapshot();
-  const archiveSnapshot = subsurfaceTools.getArchiveOverviewSnapshot();
   const projectControlSnapshot = sandTableProjectControl?.getOverviewSnapshot();
   $("#digitalTwinLayerCount").textContent = String(imports.length);
   $("#digitalTwinVisibleCount").textContent = String(imports.filter((item) => item.visible).length);
   $("#digitalTwinMarkupCount").textContent = String(markupSnapshot?.total ?? 0);
-  $("#digitalTwinPitCount").textContent = String(pitSnapshot.pits);
   $("#digitalTwinAlertCount").textContent = String(
-    pitSnapshot.warning + pitSnapshot.alarm + (projectControlSnapshot?.delayedTasks ?? 0) + (projectControlSnapshot?.activeRisks ?? 0),
+    (projectControlSnapshot?.delayedTasks ?? 0) + (projectControlSnapshot?.activeRisks ?? 0),
   );
-  $("#digitalTwinArchiveCount").textContent = String(archiveSnapshot.total);
   const persistence = digitalTwinDataCenter.getPersistenceStatus();
   $("#digitalTwinStorageStatus").textContent = persistence.lastWriteSucceeded
     ? "目录元数据已安全保存到本机浏览器；模型、视频和照片不会重复写入目录。"
@@ -2386,7 +2196,7 @@ function scheduleDigitalTwinSync() {
   digitalTwinSyncTimer = window.setTimeout(syncDigitalTwinDataCenter, 180);
 }
 
-function activateDigitalTwinModule(tabName: "markup" | "monitoring" | "report") {
+function activateDigitalTwinModule(tabName: "markup" | "report") {
   const tab = document.querySelector<HTMLButtonElement>(`.tab[data-tab="${tabName}"]`);
   if (!tab || tab.disabled) return false;
   tab.click();
@@ -2416,7 +2226,6 @@ function selectDigitalTwinOverviewResource(resource: DigitalTwinResourceRecord) 
   if (!resource.id.startsWith("catalog:business:")) return;
   const recordId = resource.id.slice("catalog:business:".length);
   if (recordId.startsWith("markup:")) activateDigitalTwinModule("markup");
-  else if (recordId.startsWith("pit:")) activateDigitalTwinModule("monitoring");
   else if (recordId.startsWith("report:")) activateDigitalTwinModule("report");
   else if (recordId.startsWith("sandtable:")) {
     const tab = document.querySelector<HTMLButtonElement>('.tab[data-tab="sandtable"]');
@@ -2431,10 +2240,7 @@ function selectDigitalTwinOverviewResource(resource: DigitalTwinResourceRecord) 
     document.querySelector<HTMLButtonElement>('.tab[data-tab="sandtable"]')?.click();
     sandTableProjectControl?.locateRisk(recordId.slice("risk:".length));
   }
-  else if (recordId.startsWith("archive:")) {
-    $<HTMLButtonElement>("#openSubsurfacePanel").click();
-    document.querySelector<HTMLButtonElement>('[data-subtab="archive"]')?.click();
-  }
+
 }
 
 fillDigitalTwinProjectForm(initializeDigitalTwinProject());
@@ -2532,10 +2338,6 @@ $("#exportDigitalTwinCatalog").addEventListener("click", () => {
   toast("统一数据目录已导出（不包含模型、视频和照片原文件）");
 });
 
-digitalTwinUnsubscribers.push(
-  foundationPitMonitoring.subscribeOverview(scheduleDigitalTwinSync),
-  subsurfaceTools.subscribeArchiveOverview(scheduleDigitalTwinSync),
-);
 if (markupTools) digitalTwinUnsubscribers.push(markupTools.subscribeOverview(scheduleDigitalTwinSync));
 if (threeDReport) digitalTwinUnsubscribers.push(threeDReport.subscribeOverview(scheduleDigitalTwinSync));
 if (electronicSandTable) digitalTwinUnsubscribers.push(electronicSandTable.subscribeOverview(scheduleDigitalTwinSync));
@@ -2549,7 +2351,7 @@ digitalTwinSyncReady = true;
 syncDigitalTwinDataCenter();
 
 onPageDispose(() => { videoModelOverlay?.destroy(); videoArFusion.destroy(); });
-onPageDispose(() => { try { sceneEffectsCoordinator.dispose(); } finally { subsurfaceTools.dispose(); } });
+onPageDispose(() => sceneEffectsCoordinator.dispose());
 onPageDispose(() => {
   if (electronicSandTableRefreshFrame) window.cancelAnimationFrame(electronicSandTableRefreshFrame);
   electronicSandTableRefreshFrame = 0;
@@ -2558,7 +2360,6 @@ onPageDispose(() => {
   electronicSandTable?.dispose();
   sandTableProjectControl?.dispose();
 });
-onPageDispose(() => foundationPitMonitoring.dispose());
 onPageDispose(() => markupTools?.dispose());
 onPageDispose(() => threeDReport?.dispose());
 onPageDispose(() => {
@@ -2575,6 +2376,7 @@ onPageDispose(() => {
   digitalTwinOverview.dispose();
 });
 
+const failedClippingTiles = new WeakSet<object>();
 const disposeRenderErrorRecovery = installRenderErrorRecovery(viewer, {
   record: (_error, details) => {
     console.error("[Cesium render error]", details);
@@ -2600,8 +2402,6 @@ const disposeRenderErrorRecovery = installRenderErrorRecovery(viewer, {
           catch { return true; }
         })(),
       })),
-      sectionEnabled: $<HTMLInputElement>("#sectionEnabled").checked,
-      excavationClippingEnabled: $<HTMLInputElement>("#clipExcavationSurface").checked,
     };
     try { localStorage.setItem("cesium-last-render-error-v1", JSON.stringify(report)); } catch { /* Diagnostics are best effort. */ }
     (window as Window & { __CESIUM_LAST_RENDER_ERROR__?: typeof report }).__CESIUM_LAST_RENDER_ERROR__ = report;
@@ -2613,7 +2413,8 @@ const disposeRenderErrorRecovery = installRenderErrorRecovery(viewer, {
     }).catch(() => undefined);
   },
   repair: () => {
-    const detachedClippingResources = subsurfaceTools.recoverFromDestroyedResources();
+    const resources = imports.filter(item => isImportAllowed(item) && (item.kind === "Model" || item.kind === "3D Tiles"));
+    const detachedClippingResources = recoverSceneClipping([viewer.scene.globe, ...resources.map(item => item.resource as object)], failedClippingTiles);
     const prunedEditorModels = modelEditor.pruneDestroyed();
     let prunedLayers = 0;
     let prunedImagery = 0;
@@ -2624,7 +2425,6 @@ const disposeRenderErrorRecovery = installRenderErrorRecovery(viewer, {
       catch { destroyed = true; }
       if (!destroyed) continue;
       if (item.kind === "3D Tiles") { disposeModelQuality(item.id, item.resource as Cesium3DTileset); videoArFusion.invalidateProjection("destroyed-model-pruned"); }
-      subsurfaceTools.detachImport(item);
       imports.splice(index, 1);
       prunedLayers += 1;
     }
@@ -2794,7 +2594,7 @@ async function pickModelLocation(model: Model, controller: AbortController): Pro
   const restores: Array<() => void> = [];
   const wasShown = model.show;
   try {
-    restores.push(modelEditor.suspendInteractions(), subsurfaceTools.suspendInteractions(), foundationPitMonitoring.suspendInteractions());
+    restores.push(modelEditor.suspendInteractions());
     digitalTwinOverview.close(); electronicSandTable?.stopTour();
     sandTablePresentation?.deactivate(); sandTableFacilities?.deactivate();
     viewer.camera.cancelFlight();
@@ -3580,7 +3380,7 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
             }
           };
           try {
-            resumes.push(modelEditor.suspendInteractions(), subsurfaceTools.suspendInteractions(), foundationPitMonitoring.suspendInteractions());
+            resumes.push(modelEditor.suspendInteractions());
             const resumeMarkup = markupTools?.suspendInteractions();
             if (resumeMarkup) resumes.push(resumeMarkup);
           } catch (error) { restore(); throw error; }
@@ -3648,13 +3448,13 @@ function setWorkbenchMachineryPanelOpen(open: boolean): void {
   const cancelMarkup = document.querySelector<HTMLButtonElement>('#markupCancelDrawing');
   if (cancelMarkup && !cancelMarkup.disabled) throw new Error('请先完成或取消当前标绘，再打开施工机械。');
   surfaceEdits?.close();
-  engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close();
+  engineeringComponents?.close();
   digitalTwinOverview.close(); electronicSandTable?.stopTour();
   sandTablePresentation?.deactivate(); sandTableFacilities?.deactivate();
   videoModelOverlay?.setPanelActive(false);
   viewer.camera.cancelFlight(); videoArFusion.setPanelActive(false);
   const restores: Array<() => void> = [];
-  try { restores.push(modelEditor.suspendInteractions(), subsurfaceTools.suspendInteractions(), foundationPitMonitoring.suspendInteractions()); }
+  try { restores.push(modelEditor.suspendInteractions()); }
   catch (error) { for (const restore of restores.reverse()) restore(); throw error; }
   resumeWorkbenchMachineryInteractions = () => { for (const restore of restores.reverse()) restore(); };
   document.body.classList.add('workbench-machinery-open');
@@ -3685,11 +3485,10 @@ function canLeaveWorkbench(target?: string): boolean {
   const allowed = prepareWorkbenchLeave(target, {
     modelBusy: modelLoadBusy || modelPlacementPending || modelPlacementSaving,
     markupPicking: markupTools?.hasActiveInteraction ?? false,
-    pitPicking: foundationPitMonitoring.hasActiveInteraction,
     closeTemporaryWorks: () => temporaryWorks?.close() ?? true,
     notify: message => toast(message, true),
   });
-  if (allowed) { surfaceEdits?.close(); engineeringComponents?.close(); constructionProgress?.close(); engineeringHologram?.close(); photogrammetryEditor?.cancel(); }
+  if (allowed) { surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
   return allowed;
 }
 
@@ -3703,7 +3502,7 @@ function openExistingEditor(tab: string): boolean {
     && document.querySelector<HTMLButtonElement>('.tab.active')?.dataset.tab === tab;
 }
 
-async function openCenterAction(action: FunctionCenterAction): Promise<boolean> {
+function openCenterAction(action: FunctionCenterAction): boolean {
   if (action === 'display' || action === 'model-objects') {
     ++workbenchNavigationGeneration;
     if (managementWorkspace?.isOpen) managementWorkspace.openDisplayManager();
@@ -3711,38 +3510,18 @@ async function openCenterAction(action: FunctionCenterAction): Promise<boolean> 
     sceneDisplayPanel?.setSearch(action === 'model-objects' ? '工程模型' : '');
     return true;
   }
-  if (action === 'library') {
-    if (managementWorkspace && !managementWorkspace.prepareWorkbenchNavigation()) return false;
-    ++workbenchNavigationGeneration;
-    setWorkbenchDock('editor');
-    const library = document.querySelector<HTMLDetailsElement>('.saved-library')!;
-    library.open = true; library.scrollIntoView({ block: 'start' });
-    library.querySelector('summary')?.focus();
-    return true;
-  }
-  if (!canLeaveWorkbench()) return false;
-  if (action === 'subsurface') {
-    if (managementWorkspace && !managementWorkspace.prepareWorkbenchNavigation()) return false;
-    ++workbenchNavigationGeneration;
-    videoModelOverlay?.setPanelActive(false);
-    document.getElementById('subsurfacePanel')!.classList.remove('hidden');
-    return true;
-  }
-  const routes = {
-    plans: ['plan', 'tasks'], tasks: ['field', 'today'], resources: ['resources', 'equipment'],
-    documents: ['documents', 'files'], inspection: ['inspection', 'tasks'],
-  } as const;
-  const route = routes[action];
-  const navigation = ++workbenchNavigationGeneration;
-  const workspace = await ensureManagementWorkspace();
-  if (navigation !== workbenchNavigationGeneration) return false;
-  return workspace.openBusinessModule(route[0], route[1], () => navigation === workbenchNavigationGeneration);
+  if (managementWorkspace && !managementWorkspace.prepareWorkbenchNavigation()) return false;
+  ++workbenchNavigationGeneration;
+  setWorkbenchDock('editor');
+  const library = document.querySelector<HTMLDetailsElement>('.saved-library')!;
+  library.open = true; library.scrollIntoView({ block: 'start' });
+  library.querySelector('summary')?.focus();
+  return true;
 }
 function scheduleSceneDisplay(): void {
   getSceneLibraryContextKey();
   modelContactOcclusion?.synchronize();
   engineeringComponents?.synchronize();
-  constructionProgress?.synchronize(); engineeringHologram?.synchronize();
   if (!sceneDisplayReady) return;
   // Release the old project's new effects immediately, before the display-list rAF.
   const state = managementWorkspace?.getWorkbenchMachineryState();
@@ -3754,7 +3533,6 @@ function scheduleSceneDisplay(): void {
 function syncSceneDisplay(): void {
   modelContactOcclusion?.synchronize();
   engineeringComponents?.synchronize();
-  constructionProgress?.synchronize(); engineeringHologram?.synchronize();
   if (!sceneDisplayPanel) return;
   const state = managementWorkspace?.getWorkbenchMachineryState();
   const items: SceneDisplayItem[] = [];
@@ -3797,7 +3575,6 @@ function syncSceneDisplay(): void {
       },
     });
   }
-  foundationPitMonitoring.setDisplayContext(JSON.stringify([state?.projectId ?? 'workbench-local', state?.actorId ?? null]));
   const layerTypes = { 'CAD': 'CAD 图纸', '3D Tiles': '实景模型', 'GIS': 'GIS 数据', 'Model': '工程模型', 'Drone Video': '无人机视频' };
   for (const layer of imports.filter(isImportAllowed)) items.push({ id: `layer:${layer.id}`, name: layer.name, category: layerTypes[layer.kind], visible: layer.visible,
     removalKind: 'delete', removalConfirmedByHost: true,
@@ -3829,7 +3606,6 @@ function syncSceneDisplay(): void {
     edit: async () => { if (managementWorkspace?.isOpen) { await managementWorkspace.editFieldObject(object.kind, object.id); return; } requestedRailDisplayObject = { kind: object.kind, id: object.id }; document.querySelector<HTMLButtonElement>('.tab[data-tab="rail-safety"]')?.click(); } });
   for (const object of managementWorkspace?.isOpen && !state?.canView ? [] : markupTools?.getDisplayItems() ?? []) items.push({ ...localRemoval(markupTools?.getDisplayObjectRemoval(object.id)), id: `markup:${object.id}`, name: object.name, category: '标绘对象', visible: object.defaultVisible,
     edit: () => { markupTools?.assertCanSelectDisplayObject(object.id); if (openExistingEditor('markup')) markupTools?.selectDisplayObject(object.id); } });
-  for (const object of managementWorkspace?.isOpen && !state?.canView ? [] : foundationPitMonitoring.getDisplayItems()) items.push({ ...localRemoval(foundationPitMonitoring.getDisplayObjectRemoval(object.id)), id: object.id, name: object.name, category: object.kind === 'model' ? '基坑模型' : object.kind === 'marker' ? '基坑中心提示' : '基坑监测点', visible: object.defaultVisible, edit: () => { foundationPitMonitoring.assertCanSelectDisplayObject(object.id); if (openExistingEditor('monitoring')) foundationPitMonitoring.selectDisplayObject(object.id); } });
   sceneDisplayPanel.setContext(state?.projectId ?? 'workbench-local', state?.actorId, items);
   for (const layer of imports) applyImportDisplay(layer);
   applyPendingCadDisplay();
@@ -3850,13 +3626,6 @@ function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boo
   const markups: Record<string,boolean> = Object.create(null);
   for (const [key, visible] of Object.entries(overrides)) if (key.startsWith('markup:')) markups[key.slice(7)] = visible;
   markupTools?.setDisplayVisibility(markups, labelsVisible);
-  const pits = Object.fromEntries(Object.entries(overrides).filter(([key]) => key.startsWith('pit:')));
-  foundationPitMonitoring.setDisplayVisibility(pits, labelsVisible);
-  const pitSwitch = document.querySelector<HTMLInputElement>('#pitMonitoringVisible');
-  if (pitSwitch) {
-    const pitItems = foundationPitMonitoring.getDisplayItems(), shown = pitItems.filter(item => item.visible).length;
-    pitSwitch.checked = !!pitItems.length && shown === pitItems.length; pitSwitch.indeterminate = shown > 0 && shown < pitItems.length;
-  }
   temporaryWorks?.refresh();
   managementWorkspace?.setWorkbenchDisplayVisibility(overrides, labelsVisible);
   viewer.scene.requestRender();
@@ -3884,9 +3653,6 @@ function getSceneLibraryContextKey(): string {
     access?.models ?? null, access?.files ?? null, access?.media ?? null]);
   if (fingerprint !== sceneLibraryContextFingerprint) {
     sceneLibraryContextFingerprint = fingerprint; sceneLibraryContextRevision++;
-    // Only context transitions rebuild/prune old cuts. Ordinary display/status
-    // refreshes must not churn clipping collections or discard unsaved anchors.
-    refreshSubsurfaceContext?.();
   }
   return `${sceneLibraryContextRevision}:${fingerprint}`;
 }
@@ -3944,12 +3710,7 @@ document.getElementById('markupList')?.addEventListener('click', event => {
   if (!button || !item) return;
   event.preventDefault(); event.stopImmediatePropagation(); sceneDisplayPanel?.setVisibility([`markup:${item.id}`], !item.visible);
 }, true);
-document.getElementById('pitMonitoringVisible')?.addEventListener('change', event => {
-  const visible = (event.target as HTMLInputElement).checked;
-  event.stopImmediatePropagation(); sceneDisplayPanel?.setVisibility(foundationPitMonitoring.getDisplayItems().map(item => item.id), visible);
-}, true);
 markupTools?.subscribeOverview(scheduleSceneDisplay);
-foundationPitMonitoring.subscribeOverview(scheduleSceneDisplay);
 installWorkbenchCategories();
 functionCenters = installFunctionCenters(document.querySelector<HTMLElement>('.app-header > .tabs')!, {
   onAction: openCenterAction,

@@ -68,6 +68,8 @@ async function frame(close=false){await page.evaluate(async ({site,close})=>{con
 async function save(){const responsePromise=page.waitForResponse(r=>{if(!r.url().endsWith('/__management/commands'))return false;try{return r.request().postDataJSON()?.type==='railSafety.save';}catch{return false;}});await action('save').click();const response=await responsePromise;assert.equal(response.status(),200,await response.text());await page.waitForFunction(()=>!window.__managementWorkspace.railSafety.hasDraft);await settled();}
 async function addPolygon(points,target="responsibility"){for(const [index,point] of points.entries()){await action(target==='workArea'?'add-work-vertex':'add-vertex').click();for(const[key,value]of Object.entries(point))await rp().locator(`[data-polygon="${target}"][data-vertex-index="${index}"][data-coordinate="${key}"]`).fill(String(value));}}
 async function openPanel() {
+  const safety = page.locator('details.function-center[data-center="safety"]');
+  if (await safety.getAttribute('open') === null) await safety.locator(':scope > summary').click();
   await page.locator('.tab[data-tab="rail-safety"]').click();
   await rp().waitFor({ state: 'visible' }); await settled();
 }
@@ -77,7 +79,7 @@ async function range(control, value) {
   await control.click({ position: { x: 8 + (box.width - 16) * (value - min) / (max - min), y: box.height / 2 } });
   const delta = Math.round((value - Number(await control.inputValue())) / step);
   for (let i = 0; i < Math.abs(delta); i++) await control.press(delta > 0 ? 'ArrowRight' : 'ArrowLeft');
-  assert.equal(Number(await control.inputValue()), value); await settled();
+  assert.equal(Number(await control.inputValue()), value); await settled(); await waitDemoPose();
 }
 async function stats() {
   return { risk: Number(await rp().locator('[data-stat="risk"] strong').innerText()), unknown: Number(await rp().locator('[data-stat="unknown"] strong').innerText()) };
@@ -124,8 +126,14 @@ async function demoObservation() {
     return { state, model: model ? { id: model.id, matrix: Array.from(model.computeModelMatrix(time)), uri: model.model.uri.getValue(time) } : null, primitives };
   });
 }
+async function waitDemoPose() {
+  await page.waitForFunction(() => {
+    const s = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo;
+    return s?.active && !s.loading && s.modelCreated && !s.error && !s.projectionBusy && !s.projectionError && Number.isFinite(s.actualDirection);
+  }, undefined, { timeout: 60000 });
+}
 async function waitDemoReady() {
-  await page.waitForFunction(() => { const s = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo; return s?.active && !s.loading && s.modelCreated && !s.error; }, undefined, { timeout: 60000 });
+  await waitDemoPose();
   await settled();
   for (let i = 0; i < 30; i++) { const value = await demoObservation(); if (value.primitives.some(p => p.ready)) return value; await rendered(); }
   throw new Error('The demonstration Entity exists but no matching ready Cesium Model primitive was observed');
@@ -138,21 +146,17 @@ async function frameDemo() {
   }, local(7, 0, 12.84)); await settled();
 }
 async function runCases() {
-  await check('unknown-summary-and-task-entry', async () => {
+  await check('unknown-summary-and-existing-task-association', async () => {
     await openPanel(); await action('tab-machine').click(); await rp().locator('[data-role="selection"]').selectOption(resourceId); await settled();
     const before = await stats(); assert.equal(before.risk, 0); assert.equal(before.unknown, 1);
     assert.equal((await sceneSnapshot()).results[0].status, 'unknown');
     await action('tab-guard').click(); await action('new').click();
     const explanation = await rp().locator('[data-role="task-section"]').innerText();
     assert(explanation.includes('不会自动选限界')); assert(explanation.includes('暂无可见施工任务'));
-    await action('open-tasks').click(); if (await action('confirm').isVisible()) await action('confirm').click();
-    const create = page.locator('[data-mg-command="task.create"]:visible').first(); await create.waitFor(); await create.click();
-    await page.locator('[data-mg-field="name"]:visible').fill('邻线扩展验收任务');
-    const response = page.waitForResponse(r => r.url().endsWith('/__management/commands') && r.request().postDataJSON()?.type === 'task.create');
-    await page.locator('[data-mg-action="form-save"]:visible').click(); assert.equal((await response).status(), 200);
-    await page.waitForFunction(() => window.__managementWorkspace.ui.getSnapshot().collections.tasks.some(t => t.name === '邻线扩展验收任务'));
-    taskId = (await snapshot()).collections.tasks.find(t => t.name === '邻线扩展验收任务').id;
+    assert.equal(await action('open-tasks').count(), 0);
+    await command('task.create', { name: '邻线扩展验收任务' });
     await page.goto(origin + '/', { waitUntil: 'domcontentloaded' }); await ready(); await page.locator('#basemap').selectOption('none'); await openPanel();
+    taskId = (await snapshot()).collections.tasks.find(t => t.name === '邻线扩展验收任务').id;
     return { before, explanation, createdTaskId: taskId };
   });
   await check('independent-work-area-and-device-binding', async () => {
@@ -160,6 +164,7 @@ async function runCases() {
     await field('taskId').selectOption(taskId); for (const [key, value] of Object.entries(station)) await field('station.' + key).fill(String(value));
     const responsibility = polygon(-33, -18, 1, 20), workArea = polygon(-26, -10, -10, 10);
     await addPolygon(responsibility); await field('work-area-enabled').check(); await addPolygon(workArea, 'workArea');
+    await rp().getByText('既有定位设备配置（高级）', { exact: true }).click();
     await field('workArea.deviceId').fill('extension-device-01'); await field('workArea.staleAfterSeconds').fill('12');
     await rp().locator(`[data-reference="resource"][value="${resourceId}"]`).check(); await save();
     const record = (await snapshot()).collections.railSafety.find(r => r.definition.kind === 'guard'); guardId = record.id;
@@ -212,6 +217,7 @@ async function runCases() {
   const savedBeforeDemo = JSON.stringify((await snapshot()).collections), assessmentBeforeDemo = JSON.stringify((await sceneSnapshot()).results);
   const poseBefore = await machinePose(), demoCommandsBefore = report.requests.length; assert(poseBefore);
   await check('real-model-demo-direction-and-angle', async () => {
+    await action('section-analysis').click();
     await action('fall-start').click(); const start = await waitDemoReady();
     assert(start.state.sourcePartCount > 0); assert(start.state.sourceTriangleCount > 0); assert(start.model.uri.startsWith('blob:'));
     await range(rp().locator('[data-fall="angle"]'), 45); const angled = await demoObservation();

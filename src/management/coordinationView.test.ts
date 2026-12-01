@@ -21,20 +21,14 @@ const conditions = (task: ManagementRecord, start = [required()]): TaskCondition
 });
 const ids = (records: ManagementRecord[]) => records.map(record => record.id);
 
-test('six railway entrances keep old plan, inspections, evidence and resource routes reachable', () => {
-  assert.equal(coordinationNavigation.length, 6);
-  assert.equal(new Set(coordinationNavigation.map(entry => entry.id)).size, 6);
+test('coordination navigation exposes the retained routes', () => {
+  assert.deepEqual(coordinationNavigation.map(entry => entry.id), ['today', 'spatial', 'scene', 'checks']);
   for (const entry of coordinationNavigation) {
-    if (entry.id === 'scene') continue;
-    assert.equal(coordinationSection(entry.module!, entry.tab!), entry.id);
+    if (entry.id !== 'scene') assert.equal(coordinationSection(entry.module!, entry.tab!), entry.id);
   }
-  assert.equal(coordinationSection('field', 'spatial'), 'plan');
   for (const tab of ['checks', 'issues']) assert.equal(coordinationSection('field', tab), 'checks');
-  for (const tab of ['tasks', 'media', 'monitoring', 'results']) assert.equal(coordinationSection('inspection', tab), 'checks');
-  assert.equal(coordinationSection('documents', 'files'), 'resources');
-  assert.equal(coordinationSection('documents', 'reports'), 'resources');
-  assert.equal(coordinationSection('field', 'coordination'), 'tasks');
-  assert.equal(coordinationSection('documents', 'files', 'scene'), 'scene');
+  assert.equal(coordinationSection('field', 'spatial'), 'spatial');
+  assert.equal(coordinationSection('overview', 'project', 'scene'), 'scene');
 });
 
 test('cross-midnight work windows override broad plan dates and do not depend on host timezone', () => {
