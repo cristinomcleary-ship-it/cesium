@@ -6,6 +6,7 @@ const paths = {
   cad: '<path d="M4 3h11l5 5v13H4V3Zm11 0v5h5M8 16l3-5 5 6H8Z"/>',
   construction: '<path d="M3 21h18M5 21V7h8v14M13 12h6v9M8 10h2M8 14h2M8 18h2M16 15v3M4 7l5-4 5 4"/>',
   machinery: '<path d="M3 17h11l3 4H3v-4Zm4 0v-6h6v6M13 11l4-7 3 1-2 8 3 2-2 3-4-4M5 21v-4"/>',
+  pipeline: '<path d="M3 7h7a5 5 0 0 1 5 5v5h6M3 11h7a1 1 0 0 1 1 1v5a4 4 0 0 0 4 4h6M3 5v8m18 2v8"/>',
   safety: '<path d="M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Z"/><path d="m8 12 3 3 5-6"/>',
   tiles: '<path d="m3 7 6-3 6 3 6-3v16l-6 3-6-3-6 3V7Zm6-3v16M15 7v16"/>',
   gis: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',

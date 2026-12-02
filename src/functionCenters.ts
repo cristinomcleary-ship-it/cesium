@@ -25,8 +25,9 @@ export const FUNCTION_CENTERS: readonly FunctionCenter[] = [
     { action: 'model-objects', title: '已布置模型', keywords: '工程 模型 调整 平移 旋转 缩放 位置' },
     { tab: 'markup', title: '标绘', keywords: '标注 绘制 点 线 面' },
   ] },
-  { id: 'construction', title: '施工管理中心', description: '规划和布置临建设施', entries: [
+  { id: 'construction', title: '施工管理中心', description: '规划临建设施与地下管线', entries: [
     { tab: 'temporary-works', title: '临建规划', keywords: '临建设施 便道 硬化 驻地 钢筋加工场 自动 高度' },
+    { tab: 'underground-pipelines', title: '地下管线', keywords: 'CAD 管道 管径 外径 埋深 参考 标高 碰撞 地下' },
   ] },
   { id: 'safety', title: '安全监测中心', description: '施工机械与营业线防护', entries: [
     { tab: 'machinery', title: '施工机械', keywords: '机械 吊机 挖机 桩机 配置 台账 姿态 传感器' },

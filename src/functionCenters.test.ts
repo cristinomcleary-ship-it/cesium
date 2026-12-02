@@ -4,7 +4,7 @@ import { FUNCTION_CENTERS, centerForTab, matchesFunctionEntry } from './function
 
 test('all existing professional entries have one home and no duplicate command', () => {
   const tabs = FUNCTION_CENTERS.flatMap(center => center.entries.flatMap(entry => entry.tab ? [entry.tab] : []));
-  assert.deepEqual([...tabs].sort(), ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'machinery', 'rail-safety', 'tiles', 'gis', 'videoar', 'markup', 'report'].sort());
+  assert.deepEqual([...tabs].sort(), ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'underground-pipelines', 'machinery', 'rail-safety', 'tiles', 'gis', 'videoar', 'markup', 'report'].sort());
   const commands = FUNCTION_CENTERS.flatMap(center => center.entries.map(entry => entry.tab ?? entry.action));
   assert.equal(commands.length, new Set(commands).size);
   assert.equal(centerForTab('temporary-works'), 'construction');

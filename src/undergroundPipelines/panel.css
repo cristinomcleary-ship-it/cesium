@@ -1,0 +1,90 @@
+.underground-pipeline-panel {
+  --upp-bg: var(--wb-field, #041323);
+  --upp-line: var(--wb-line, #285476);
+  --upp-text: var(--wb-text, #e7f0fa);
+  --upp-muted: var(--wb-muted, #a2b5cb);
+  --upp-accent: var(--wb-accent, #66def2);
+  min-width: 0;
+  color: var(--upp-text);
+  font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.underground-pipeline-panel *, .underground-pipeline-panel *::before, .underground-pipeline-panel *::after { box-sizing: border-box; }
+.underground-pipeline-panel [hidden] { display: none !important; }
+.upp-intro { margin-bottom: 14px; padding: 0 0 12px; border-bottom: 1px solid var(--upp-line); }
+.upp-intro > span { color: var(--upp-accent); font: 10px/1.8 Consolas, monospace; letter-spacing: .13em; }
+.upp-intro h2 { margin: 2px 0 5px; color: var(--upp-text); font-size: 20px; font-weight: 650; letter-spacing: .08em; }
+.upp-intro p { margin: 0; color: var(--upp-muted); font-size: 12px; }
+.upp-status { padding: 10px 12px; margin-bottom: 16px; color: #c5e7f1; background: #0c2c41; border: 1px solid #326b85; border-left: 3px solid #5ad5ed; border-radius: 3px; font-size: 12px; }
+.upp-status.is-error { color: #ffe0ae; background: #3b2f1b; border-color: #9d7b42; }
+.upp-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.upp-section { position: relative; min-width: 0; margin: 0 0 20px; padding: 0 0 16px; border-bottom: 1px solid #285476a8; }
+.upp-section h3 { position: relative; display: flex; align-items: center; gap: 8px; min-height: 34px; margin: 0 0 14px; padding: 4px 10px; color: #e4f6ff; font-size: 13px; font-weight: 650; letter-spacing: .04em; isolation: isolate; }
+.upp-section h3::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(105deg, #16435c, #0a2439 80%); clip-path: polygon(0 0, 59% 0, calc(59% + 9px) 7px, 100% 7px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); border-top: 1px solid #4b9bbb; border-bottom: 1px solid #275c7b; }
+.upp-section h3 b { color: #6ed9ee; font: 11px/1.5 Consolas, monospace; letter-spacing: .08em; }
+.upp-section h3 small { margin-left: auto; padding: 0 7px; border: 1px solid #326582; color: #c5edf5; font-size: 12px; }
+.upp-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0 0 12px; color: var(--upp-muted); font-size: 12px; }
+.upp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 10px; }
+.underground-pipeline-panel :is(input:not([type=checkbox], [type=color], [type=file]), select) { width: 100%; min-width: 0; min-height: 36px; padding: 7px 9px; margin: 0; border: 1px solid #37637f; border-radius: 3px; color: var(--upp-text); background: var(--upp-bg); font: inherit; line-height: 1.5; }
+.underground-pipeline-panel input::placeholder { color: #8da6bc; opacity: 1; }
+.underground-pipeline-panel select { text-overflow: ellipsis; }
+.underground-pipeline-panel select option { color: #e7f0fa; background: #09243a; }
+.underground-pipeline-panel button { min-width: 0; min-height: 36px; padding: 7px 10px; border: 1px solid #377797; border-radius: 3px; background: #0d3049; color: #d3edf8; font: inherit; line-height: 1.5; cursor: pointer; white-space: normal; }
+.underground-pipeline-panel button:hover:enabled { background: #17465e; border-color: #6bcde0; color: #fff; }
+.underground-pipeline-panel button.upp-primary { color: #effdff; background: #145676; border-color: #6bcde0; }
+.underground-pipeline-panel :is(button, input, select, summary):focus-visible { outline: 2px solid #9aebf9; outline-offset: 2px; }
+.underground-pipeline-panel :is(button, input, select):disabled, .upp-fields:disabled button { cursor: default; opacity: .55; }
+.upp-file { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px dashed #4e8bab; border-radius: 3px; background: #0b2940; color: #d0e6f4; font-size: 13px; }
+.upp-file input[type=file] { max-width: 100%; min-width: 0; color: #bdd4e3; font-size: 12px; line-height: 1.7; font-family: inherit; }
+.upp-file input::file-selector-button { min-height: 32px; margin-right: 8px; padding: 4px 9px; color: #e1f5ff; background: #16425c; border: 1px solid #4388a4; border-radius: 3px; cursor: pointer; }
+.upp-file small { color: #a2c2d4; font-size: 11px; letter-spacing: .04em; }
+.upp-file-name { margin: 9px 0 12px; color: #b7d8e6; font-size: 12px; overflow-wrap: anywhere; }
+.upp-cad-view { position: relative; min-width: 0; height: 230px; overflow: hidden; border: 1px solid #386c86; border-radius: 3px; background: #051724; }
+.upp-cad-view canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.upp-cad-controls { position: absolute; top: 7px; right: 7px; display: flex; gap: 4px; }
+.upp-cad-controls button { min-width: 32px; min-height: 32px; padding: 4px 7px; background: #092338f2; font-size: 12px; }
+.upp-cad-controls button:first-child, .upp-cad-controls button:nth-child(2) { font-size: 17px; line-height: 1; }
+.upp-hint { margin: 7px 0 12px; color: #a2b9cb; font-size: 12px; line-height: 1.65; }
+.upp-selection-info { margin: 8px 0; padding: 9px 10px; color: #b6e6ee; border-left: 2px solid #4294aa; background: #0b2a3c; font-size: 12px; }
+.upp-color { display: flex; gap: 8px; align-items: stretch; }
+.upp-color input[type=color] { flex: 0 0 42px; width: 42px; height: 37px; padding: 3px; border: 1px solid #37637f; background: var(--upp-bg); border-radius: 3px; cursor: pointer; }
+.upp-color input:not([type=color]) { flex: 1; font-family: Consolas, monospace; }
+.underground-pipeline-panel .upp-pick { width: 100%; background: #113b51; border-color: #4c9eb6; }
+.upp-reference { margin: 10px 0 14px; padding: 9px 10px; border: 1px solid #2b526b; background: #081e2f; color: #bdd4e3; font-size: 12px; }
+.upp-elevations { display: grid; gap: 0; margin: 12px 0 0; padding: 5px 10px; border: 1px solid #2f5c76; background: #071c2c; }
+.upp-elevations > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px 8px; padding: 6px 0; border-bottom: 1px solid #23445b; }
+.upp-elevations > div:last-child { border: 0; }
+.upp-elevations dt { color: #abc2d3; font-size: 12px; }
+.upp-elevations dd { margin: 0; color: #9ae9f6; font: 13px/1.6 Consolas, monospace; }
+.upp-check { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 12px; color: #c0d8e7; font-size: 12px; cursor: pointer; }
+.underground-pipeline-panel input[type=checkbox] { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; accent-color: #55cfe7; }
+.upp-section details { margin-top: 10px; color: var(--upp-muted); font-size: 12px; }
+.upp-section details > summary { min-height: 34px; padding: 5px 0; cursor: pointer; }
+.upp-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
+.upp-actions button { min-height: 40px; font-size: 12px; }
+.upp-xray { margin-bottom: 0; }
+.upp-collision { margin: 12px 0 8px; padding: 10px 11px; color: #c4daea; background: #0b263b; border: 1px solid #355b77; font-size: 12px; white-space: pre-line; }
+.upp-hits { display: grid; gap: 6px; }
+.upp-hits button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border-color: #926c44; background: #352b20; color: #f1d5a2; }
+.upp-hits button strong { font-weight: 600; font-size: 12px; }
+.upp-hits button span { color: #d6bea0; font-size: 12px; }
+.upp-plan { margin: 0 0 9px; padding: 11px; background: #092339; border: 1px solid #2d5873; border-radius: 3px; }
+.upp-plan[data-editing=true] { border-color: #6bd8ec; box-shadow: inset 3px 0 #6bd8ec; }
+.upp-plan > strong { color: #e0f2fc; font-size: 13px; font-weight: 600; }
+.upp-plan > p { margin: 5px 0 10px; color: #abc4d6; font-size: 12px; }
+.upp-plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.upp-plan-actions .upp-check { margin: 0 auto 0 0; min-height: 32px; }
+.upp-plan-actions button { min-height: 32px; padding: 4px 8px; font-size: 12px; }
+.upp-plan-actions [data-upp-action=delete] { color: #ffc4b6; border-color: #8e615c; background: #38242d; }
+.upp-saved { border-bottom: 0; margin-bottom: 0; }
+.upp-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 760px) {
+  .upp-cad-view { height: 250px; }
+  .underground-pipeline-panel button, .underground-pipeline-panel :is(input:not([type=checkbox], [type=color]), select) { min-height: 44px; }
+  .upp-cad-controls button { min-width: 44px; }
+  .upp-plan-actions .upp-check { min-height: 44px; }
+  .upp-color input[type=color] { height: 44px; width: 44px; flex-basis: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .underground-pipeline-panel, .underground-pipeline-panel * { animation: none !important; transition: none !important; }
+}

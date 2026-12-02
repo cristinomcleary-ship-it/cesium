@@ -1,5 +1,6 @@
 import { cesiumOwnedClippingShaderPlugin } from "./server/cesiumOwnedClippingShader";
 import { managementPlugin } from "./server/managementStore";
+import { undergroundPipelinesPlugin } from "./server/undergroundPipelines";
 import { engineeringComponentsAssetsPlugin } from "./server/engineeringComponentsAssets";
 import { modelOptimizationPlugin } from "./server/modelOptimization";
 import { safetyEventPlugin } from "./server/safetyEventStore";
@@ -485,6 +486,7 @@ export default defineConfig({
   plugins: [
     cesiumOwnedClippingShaderPlugin(),
     managementPlugin(),
+    undergroundPipelinesPlugin(),
     engineeringComponentsAssetsPlugin(),
     safetySpatialPlugin(),
     modelOptimizationPlugin(),

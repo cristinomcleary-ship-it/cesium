@@ -126,14 +126,18 @@ async function screenshot(name) {
 }
 
 try {
-  server=await createServer({server:{host:'127.0.0.1',port:0,hmr:false,watch:null}});await server.listen();
+  server=await createServer({server:{host:'127.0.0.1',port:0,hmr:false,watch:null}});await server.listen();await server.watcher.close();
   origin=`http://127.0.0.1:${server.httpServer.address().port}`;report.origin=origin;
   const launchOptions=process.env.BROWSER_LAUNCH_OPTIONS
     ? (await import(pathToFileURL(resolve(process.env.BROWSER_LAUNCH_OPTIONS)).href)).default
     : {headless:true,executablePath:process.env.BROWSER_EXECUTABLE||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),
       args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']};
   browser=await chromium.launch(launchOptions);
-  context=await browser.newContext({viewport:{width:1500,height:1000}});page=await context.newPage();page.setDefaultTimeout(30000);
+  context=await browser.newContext({viewport:{width:1500,height:1000}});
+  // The model workflow is independent of remote imagery availability.
+  await context.route('**/__basemap/**', route => route.fulfill({ contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') }));
+  page=await context.newPage();page.setDefaultTimeout(30000);
   page.on('pageerror',error=>report.pageErrors.push(error.message));
   await page.goto(origin,{waitUntil:'domcontentloaded',timeout:60000});await ready();
   report.browserVersion = browser.version();

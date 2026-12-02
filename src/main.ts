@@ -100,8 +100,10 @@ import './workbenchTheme.css';
 import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentation, type ScenePresentationAction } from './scenePresentation';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
+import { UndergroundPipelinesController } from './undergroundPipelines/controller';
 
 let temporaryWorks: TemporaryWorksPanel | undefined;
+let undergroundPipelines: UndergroundPipelinesController | undefined;
 let surfaceEdits: SurfaceEditController | undefined;
 let engineeringComponents: EngineeringComponentsController | undefined;
 let modelContactOcclusion: ModelContactOcclusionController | undefined;
@@ -130,6 +132,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="tab active" data-tab="cad" data-label="CAD 图纸" aria-current="page">${workbenchIcon('cad')}CAD 图纸</button>
         <button class="tab" data-tab="models" data-label="工程模型">${workbenchIcon('cube')}工程模型</button>
         <button class="tab" data-tab="temporary-works" data-label="临建规划">${workbenchIcon('construction')}临建规划</button>
+        <button class="tab" data-tab="underground-pipelines" data-label="地下管线">${workbenchIcon('pipeline')}地下管线</button>
         <button class="tab" data-tab="machinery" data-label="施工机械">${workbenchIcon('machinery')}施工机械</button>
         <button class="tab" data-tab="rail-safety" data-label="邻近营业线管控">${workbenchIcon('safety')}邻近营业线管控</button>
         <button class="tab" data-tab="tiles" data-label="倾斜摄影">${workbenchIcon('tiles')}倾斜摄影</button>
@@ -199,6 +202,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
           <p class="hint" id="digitalTwinStorageStatus">数据目录元数据保存在本机浏览器；模型、视频和照片不会重复写入目录。</p>
         </section>
         <section class="panel" data-panel="temporary-works" aria-label="临建规划"></section>
+        <section class="panel" data-panel="underground-pipelines" aria-label="地下管线"></section>
         <section class="panel" data-panel="machinery"><h2>施工机械</h2><p>在当前 Cesium 场景放置吊机、桩机与挖机。右侧面板编辑尺寸与位置，保存到同一工程资源台账。</p><p>关闭编辑面板或切换功能后，已保存的机械仍显示在场景中。可在右侧“场景显示 → 施工机械”中定位和管理全部机械。</p></section>
         <section class="panel" data-panel="rail-safety"><h2>邻近营业线管控</h2><p>定义防护人员站位与责任区、铁路设备及线路安全限界，配置机械施工分类、工作范围、倾覆范围、活动范围与分类区域，实时提示越级和越界报警。</p><p>尺寸单位 m。范围与人员位置由用户定义；相交结果为当前参数下的平面几何筛查。</p><button type="button" id="reopenRailSafety" class="text-button">打开管控面板</button></section>
         <section class="panel active" data-panel="cad">
@@ -1632,6 +1636,49 @@ temporaryWorks = new TemporaryWorksPanel({
 onPageDispose(() => temporaryWorks?.destroy());
 
 try {
+  undergroundPipelines = new UndergroundPipelinesController({
+    viewer, root: $('[data-panel="underground-pipelines"]'),
+    getContext: () => {
+      const state = managementWorkspace?.getWorkbenchMachineryState(), access = managementWorkspace?.getWorkbenchLayerAccess();
+      return state?.canView && access?.models && access.files && state.projectId && state.actorId
+        ? { projectId: state.projectId, actorId: state.actorId, canEdit: state.canEdit } : null;
+    },
+    getPhotographies: () => imports.flatMap(item => item.kind === '3D Tiles' && isImportAllowed(item)
+      && !(item.resource as Cesium3DTileset).isDestroyed() ? [{ id: item.id, name: item.name, tileset: item.resource as Cesium3DTileset }] : []),
+    getModels: () => {
+      const records = [...(projectLibrary?.records.values() ?? [])].filter(record => record.kind === 'Model' && isLibraryRecordAllowed(record));
+      return records.map(record => ({ id: record.id, name: record.name,
+        model: imports.find(item => item.id === record.id && item.kind === 'Model' && isImportAllowed(item))?.resource as Model | undefined,
+        version: JSON.stringify([record.files.data?.url, record.files.source?.url, record.updatedAt]) }));
+    },
+    beginInteractionSession: () => {
+      if (modelLoadBusy || modelPlacementPending || modelPlacementSaving || modelEditor.isEditing || photogrammetryEditor?.isOpen
+        || engineeringComponents?.isPicking || document.body.classList.contains('workbench-machinery-open') || videoModelOverlay?.active)
+        throw new Error('请先完成模型、摄影或机械的当前编辑，再拾取管线参考点。');
+      if (markupTools?.hasActiveInteraction) throw new Error('请先完成或取消当前标绘，再拾取管线参考点。');
+      if (temporaryWorks?.close() === false) throw new Error('请先保存或取消临建草稿。');
+      viewer.camera.cancelFlight(); surfaceEdits?.close(); engineeringComponents?.close();
+      const restores: Array<() => void> = [], restore = () => { for (const resume of restores.splice(0).reverse()) resume(); };
+      try { restores.push(modelEditor.suspendInteractions()); const markup = markupTools?.suspendInteractions(); if (markup) restores.push(markup); }
+      catch (error) { restore(); throw error; }
+      return restore;
+    },
+    onChanged: scheduleSceneDisplay,
+    onVisibilityChange: (id, visible) => sceneDisplayPanel?.setVisibility([`pipeline:${id}`], visible),
+    onRequestEdit: id => { if (openExistingEditor('underground-pipelines')) undergroundPipelines?.editPlan(id); },
+    toast,
+  });
+  const controller = undergroundPipelines;
+  let unregister: () => void;
+  try { unregister = sceneEffectsCoordinator.register('underground-pipelines', () => controller.suspendExternalSceneEffects()); }
+  catch (error) { controller.destroy(); undergroundPipelines = undefined; throw error; }
+  onPageDispose(() => { try { controller.destroy(); } finally { unregister(); } });
+} catch (error) {
+  console.error('[Underground pipelines] Initialization failed without changing existing modules', error);
+  document.querySelector<HTMLButtonElement>('[data-tab="underground-pipelines"]')!.disabled = true;
+}
+
+try {
   surfaceEdits = new SurfaceEditController({
     viewer, root: $("#surfaceEditPanel"),
     getContext: () => {
@@ -2809,6 +2856,9 @@ let workbenchNavigationGeneration = 0;
 let requestedMachineryRecord: string | undefined;
 let requestedRailDisplayObject: {kind: string; id: string} | undefined;
 document.addEventListener('click', event => {
+  const mapTool = (event.target as Element).closest<HTMLElement>('#openSurfaceEdit,#openEngineeringComponents');
+  if (mapTool && undergroundPipelines && (undergroundPipelines.hasDraft || undergroundPipelines.isPicking || undergroundPipelines.isBusy)
+    && !canLeaveWorkbench()) { event.preventDefault(); event.stopImmediatePropagation(); return; }
   const target = (event.target as Element).closest<HTMLElement>('.tab,#openMarkupWorkspace,#openWorkbenchMachinery,[data-machinery-action="edit"]');
   if (!target || managementWorkspace?.isOpen) return;
   if (!canLeaveWorkbench(target.dataset.tab)) {
@@ -2876,6 +2926,7 @@ document.querySelectorAll<HTMLButtonElement>(".tab").forEach((tab) => tab.addEve
   const activeToolTitle = document.querySelector<HTMLElement>("#activeToolTitle");
   if (activeToolTitle) activeToolTitle.textContent = tab.dataset.label ?? tab.textContent?.trim() ?? "当前功能";
   if (tab.dataset.tab === "temporary-works") temporaryWorks?.open();
+  if (tab.dataset.tab === "underground-pipelines") undergroundPipelines?.open();
   if (tab.dataset.tab === "overview") {
     syncDigitalTwinDataCenter();
     digitalTwinOverview.open();
@@ -3410,7 +3461,7 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
         onDisplayMount: host => { sceneDisplayPanel?.mount(host ?? $("#workbenchDisplayHost")); scheduleSceneDisplay(); },
         onChange: renderWorkbenchMachinery,
         onPanelChange: setWorkbenchMachineryPanelOpen,
-        canSelectSceneObject: () => !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen && !engineeringComponents?.isPicking
+        canSelectSceneObject: () => !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen && !engineeringComponents?.isPicking && !undergroundPipelines?.isPicking
           && (document.querySelector<HTMLButtonElement>('#markupCancelDrawing')?.disabled ?? true),
         getSceneResources: () => imports.filter(isImportAllowed).map(layer => ({ id: layer.id, name: layer.name, kind: layer.kind, visible: isImportDisplayed(layer) })),
         pickMachineryPosition: pixel => pickMachinerySurface(viewer, pixel, imports.flatMap(item => {
@@ -3516,13 +3567,14 @@ function openPresentationAction(action: ScenePresentationAction): void {
 
 function canLeaveWorkbench(target?: string): boolean {
   if (photogrammetryEditor?.busy) { toast('摄影位置正在保存，请完成后再切换。', true); return false; }
+  if (target !== 'underground-pipelines' && undergroundPipelines && !undergroundPipelines.canLeave()) return false;
   const allowed = prepareWorkbenchLeave(target, {
     modelBusy: modelLoadBusy || modelPlacementPending || modelPlacementSaving,
     markupPicking: markupTools?.hasActiveInteraction ?? false,
     closeTemporaryWorks: () => temporaryWorks?.close() ?? true,
     notify: message => toast(message, true),
   });
-  if (allowed) { surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
+  if (allowed) { if (target !== 'underground-pipelines') undergroundPipelines?.leave(); surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
   return allowed;
 }
 
@@ -3561,6 +3613,7 @@ function scheduleSceneDisplay(): void {
   const state = managementWorkspace?.getWorkbenchMachineryState();
   const files = managementWorkspace?.getWorkbenchLayerAccess().files;
   surfaceEdits?.setContext(state?.canView && files && state.projectId ? JSON.stringify([state.projectId, state.actorId ?? null]) : null, Boolean(state?.canEdit && files));
+  undergroundPipelines?.synchronize();
   if (sceneDisplayFrame) return;
   sceneDisplayFrame = requestAnimationFrame(() => { sceneDisplayFrame = 0; if (sceneDisplayReady) syncSceneDisplay(); });
 }
@@ -3580,6 +3633,15 @@ function syncSceneDisplay(): void {
     } };
   };
   const access = managementWorkspace?.getWorkbenchLayerAccess();
+  undergroundPipelines?.synchronize();
+  for (const plan of undergroundPipelines?.getDisplayItems() ?? []) {
+    items.push({ id: `pipeline:${plan.id}`, name: plan.name, category: '地下管线', detail: plan.detail,
+      visible: plan.visible, visibilityAvailable: plan.available, locate: () => undergroundPipelines?.locatePlan(plan.id),
+      edit: state?.canEdit && access?.files ? () => { if (openExistingEditor('underground-pipelines')) undergroundPipelines?.editPlan(plan.id); } : undefined,
+      removalConfirmedByHost: true,
+      remove: state?.canEdit && access?.files ? () => undergroundPipelines?.removePlan(plan.id) ?? false : undefined,
+    });
+  }
   surfaceEdits?.setContext(state?.canView && access?.files && state.projectId ? JSON.stringify([state.projectId, state.actorId ?? null]) : null, Boolean(state?.canEdit && access?.files));
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) {
     items.push({ id: `surface-edit:${plan.id}`, name: plan.name, category: "地表编辑", detail: plan.typeName, visible: plan.visible,
@@ -3649,6 +3711,7 @@ function syncSceneDisplay(): void {
 function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boolean): void {
   sceneDisplayOverrides = overrides;
   publishScenePresentation();
+  for (const plan of undergroundPipelines?.getDisplayItems() ?? []) undergroundPipelines?.setPlanVisible(plan.id, overrides[`pipeline:${plan.id}`] ?? plan.visible);
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) surfaceEdits?.setPlanVisible(plan.id, overrides[`surface-edit:${plan.id}`] ?? plan.visible);
   applyPendingCadDisplay();
   for (const plan of temporaryWorks?.getDisplayItems() ?? []) {
