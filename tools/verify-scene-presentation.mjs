@@ -38,11 +38,11 @@ async function setTop(){await page.locator('.scene-presentation').evaluate(el=>{
 async function assertNoCentralSummary(){
  assert.equal(await page.locator('.sp-center-heading,.sp-kpis,[data-sp-project],[data-sp-kpis],.sp-center h1,.sp-center h2').count(),0,'The removed central project heading or four KPI cards returned');
 }
-async function assertSideStats(total,status,entities){
+async function assertSideStats(total,status,entities,pipelines=total==='—'?'—':0){
  await assertNoCentralSummary();
  assert.equal(await page.locator('.sp-donut-hole > strong').textContent(),String(total));
  assert.deepEqual(await page.locator('[data-sp-status] strong').allTextContents(),status.map(String));
- if(entities)assert.deepEqual(await page.locator('[data-sp-entities] strong').allTextContents(),entities.map(String));
+ if(entities)assert.deepEqual(await page.locator('[data-sp-entities] strong').allTextContents(),[...entities,pipelines].map(String));
 }
 async function effectsState(target=page){return target.evaluate(()=>({
  ...window.spFixture.presentation.effects.diagnostics,
@@ -312,6 +312,7 @@ try{
    await page.locator('.scene-presentation').waitFor({state:'visible'});
    assert.equal(await page.evaluate(()=>spStartupFixture.returnedSettled),false,'Deep link waited for complete startup');
    await page.waitForFunction(()=>spStartupFixture.catalogueReady&&spStartupFixture.originalSettled);
+   assert(await page.evaluate(()=>!!window.__managementWorkspace?.ui?.getSnapshot()?.projectId),'Project permissions and saved scene modules must initialize before the held startup completion is released');
    await page.waitForFunction(()=>document.querySelector('.sp-donut-hole > strong')?.textContent==='0');
    const held=await page.evaluate(()=>{const p=spStartupFixture;return{startCalls:p.startCalls,catalogueReady:p.catalogueReady,catalogueUnchanged:p.catalogueUnchanged(),originalSettled:p.originalSettled,returnedSettled:p.returnedSettled,released:p.released,recordCount:p.library.records.size,originalError:p.originalError,returnedError:p.returnedError,timeline:[...p.timeline]};});
    assert.deepEqual({...held,timeline:undefined},{startCalls:1,catalogueReady:true,catalogueUnchanged:true,originalSettled:true,returnedSettled:false,released:false,recordCount:0,originalError:null,returnedError:null,timeline:undefined});
@@ -350,6 +351,31 @@ try{
    await rows.last().evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));await frames();const last=await reachable(rows.last(),'Last category row',{scroll:false});
    await shot('presentation-many-categories');return{rows:14,origin,first,last};
   }finally{await page.evaluate(()=>spFixture.reset());}
+ });
+ await check('pipeline overview filters and locates saved pipelines without changing visibility or leaving presentation',async()=>{
+  try{
+   await page.evaluate(()=>{
+    spFixture.reset();const original=spFixture.presentation.snapshot;
+    const pipelines=[
+     {id:'pipeline:visible',name:'虚构给水管线',category:'地下管线',visible:true,locate:()=>spFixture.events.push(['locate','pipeline:visible'])},
+     {id:'pipeline:hidden',name:'虚构隐藏管线',category:'地下管线',visible:false,locate:()=>spFixture.events.push(['locate','pipeline:hidden'])},
+     {id:'pipeline:loading',name:'虚构恢复中管线',category:'地下管线',visible:true,visibilityAvailable:false,detail:'正在载入管线…',locate:()=>spFixture.events.push(['locate','pipeline:loading'])},
+    ];
+    spFixture.update({items:[...original.items,...pipelines]});
+   });
+   await assertSideStats(8,[4,2,2],[0,0,0,1],3);
+   const before=await page.evaluate(()=>spFixture.events.length);
+   await page.locator('[data-sp-category="地下管线"]').click();
+   assert(await page.locator('.scene-presentation').isVisible());assert.equal(await page.locator('.sp-search input').inputValue(),'地下管线');
+   assert.equal(await page.locator('[data-sp-object]').count(),3);assert(await page.locator('[data-sp-object="pipeline:hidden"]').isDisabled());
+   assert(await page.locator('[data-sp-object="pipeline:loading"]').isDisabled());assert.match(await page.locator('[data-sp-object="pipeline:loading"]').getAttribute('title'),/正在载入管线/);
+   await page.locator('[data-sp-object="pipeline:visible"]').click();
+   await page.waitForFunction(()=>spFixture.events.some(event=>event[0]==='locate'&&event[1]==='pipeline:visible'));
+   assert.deepEqual(await page.evaluate(start=>spFixture.events.slice(start),before),[['locate','pipeline:visible']]);
+   const states=await page.evaluate(()=>spFixture.presentation.snapshot.items.filter(item=>item.category==='地下管线').map(item=>({id:item.id,visible:item.visible,available:item.visibilityAvailable!==false})));
+   assert.deepEqual(states,[{id:'pipeline:visible',visible:true,available:true},{id:'pipeline:hidden',visible:false,available:true},{id:'pipeline:loading',visible:true,available:false}]);
+   await shot('presentation-pipeline-overview');return{pipelines:3,filtered:true,locateOnly:true,visibilityUnchanged:true};
+  }finally{await page.locator('.sp-search input').fill('');await page.evaluate(()=>spFixture.reset());}
  });
  await check('snapshot updates search locate failures and loading states',async()=>{
   const search=page.locator('.sp-search input');await search.fill('虚构模型 A');assert.equal(await page.locator('[data-sp-object]').count(),1);

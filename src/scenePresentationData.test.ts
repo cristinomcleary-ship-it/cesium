@@ -10,7 +10,7 @@ function item(id: string, category: string, visible = true): SceneDisplayItem {
 test('empty scene produces zero totals without invented categories or status', () => {
   assert.deepEqual(summarizeScenePresentation([]), {
     total: 0, visible: 0, hidden: 0, unplaced: 0, categories: [],
-    counts: { models: 0, machinery: 0, temporary: 0, safety: 0, markup: 0, spatial: 0 },
+    counts: { models: 0, machinery: 0, temporary: 0, safety: 0, markup: 0, spatial: 0, pipelines: 0 },
   });
 });
 
@@ -48,9 +48,24 @@ test('category counters use actual scene object families without interpreting ri
     '机械倾覆范围', '机械工作范围', '机械活动范围', '施工分类区域',
     '风险管控', '施工进度'];
   const summary = summarizeScenePresentation(categories.map((name, index) => item(String(index), name)));
-  assert.deepEqual(summary.counts, { models: 1, machinery: 1, temporary: 1, safety: 8, markup: 1, spatial: 4 });
+  assert.deepEqual(summary.counts, { models: 1, machinery: 1, temporary: 1, safety: 8, markup: 1, spatial: 4, pipelines: 0 });
   assert.equal(summary.total, categories.length);
   assert.equal(summary.visible, categories.length);
+});
+
+test('saved pipelines have their own presentation count and preserve visibility and loading state', () => {
+  const summary = summarizeScenePresentation([
+    item('pipeline:visible', '地下管线'),
+    item('pipeline:hidden', '地下管线'),
+    { ...item('pipeline:loading', '地下管线'), visibilityAvailable: false },
+    item('model', '工程模型'),
+  ], { 'pipeline:hidden': false, 'pipeline:loading': true });
+  assert.equal(summary.counts.pipelines, 3);
+  assert.equal(summary.counts.models, 1);
+  assert.equal(summary.counts.spatial, 0);
+  assert.deepEqual(summary.categories.find(category => category.name === '地下管线'),
+    { name: '地下管线', total: 3, visible: 1, hidden: 1, unplaced: 1 });
+  assert.deepEqual([summary.total, summary.visible, summary.hidden, summary.unplaced], [4, 2, 1, 1]);
 });
 
 test('category ranking is by total and then Chinese name, keeping each subtotal consistent', () => {

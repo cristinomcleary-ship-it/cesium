@@ -37,7 +37,7 @@ try {
       return addListener.call(this, type, ...args);
     };
     window.applied = []; window.located = [];
-    window.panel = new DisplayTest.SceneDisplayPanel(document.querySelector('#host'), { onApply: overrides => applied.push(overrides) });
+    window.panel = new DisplayTest.SceneDisplayPanel(document.querySelector('#host'), { onApply: overrides => applied.push(overrides), confirmRemoval: () => true });
     window.items = Array.from({ length: 1500 }, (_, i) => ({
       id: `item:${i}`, name: `模型 ${i}`, category: i < 1000 ? '工程模型' : '监测点', visible: true,
       locate: () => located.push(`old:${i}`), remove: async () => {},

@@ -9,9 +9,9 @@ import {
   type ImageryTypes,
   type Request,
 } from "cesium";
-import { fromBlob } from "geotiff";
 import proj4 from "proj4";
-import initSqlJs, { type Database } from "sql.js";
+import type initSqlJs from "sql.js";
+import type { Database } from "sql.js";
 
 export type LocalImageryResult = {
   provider: ImageryProvider;
@@ -39,6 +39,7 @@ function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 async function geotiffPng(file: File): Promise<{ blob: Blob; bounds: ImageBounds; width: number; height: number }> {
+  const { fromBlob } = await import('geotiff');
   const tiff = await fromBlob(file);
   const image = await tiff.getImage();
   const geoKeys = image.getGeoKeys() ?? {};
@@ -111,7 +112,7 @@ async function singleImage(file: File, suppliedBounds: ImageBounds): Promise<Loc
 
 let sqlPromise: ReturnType<typeof initSqlJs> | null = null;
 function sqlEngine() {
-  sqlPromise ??= initSqlJs({ locateFile: () => "/sqljs/sql-wasm.wasm" });
+  sqlPromise ??= import('sql.js').then(({ default: initialize }) => initialize({ locateFile: () => "/sqljs/sql-wasm.wasm" }));
   return sqlPromise;
 }
 

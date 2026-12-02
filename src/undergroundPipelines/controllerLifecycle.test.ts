@@ -34,7 +34,7 @@ function fixture() {
   const states: Array<{ plans: PipelinePlan[]; canEdit: boolean; status: string }> = [], primitives = new PrimitiveCollection();
   const viewer = { scene: { primitives, requestRender() {} } } as unknown as Viewer;
   const owner = Object.assign(Object.create(Controller.prototype), {
-    context: { ...current }, contextEpoch: 0, epoch: 0, disposed: false, plans: [], visible: {}, renderErrors: new Map(),
+    context: { ...current }, contextEpoch: 0, epoch: 0, disposed: false, plans: [], visible: {}, renderErrors: new Map(), renderedPlans: new Set(),
     draft: { name: 'Synthetic pipe', diameterMm: 300, coverDepth: 1, color: '#35d7ff' }, dirty: false, busy: false, committing: false,
     active: false, status: '', error: false, xray: true, scene: new PipelineScene(viewer),
     panel: { render(value: { plans: PipelinePlan[]; canEdit: boolean; status: string }) { states.push(structuredClone(value)); }, setDrawing() {} },

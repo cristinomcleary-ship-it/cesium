@@ -851,6 +851,11 @@ projectLibrary = new SceneLibrary({
   clearVideo: () => { videoModelOverlay!.clear(); videoArFusion.clear(); },
   shouldSaveView: () => !videoModelOverlay?.active,
   canReadRecord: isLibraryRecordAllowed,
+  prepareStartup: async () => {
+    const workspace = await ensureManagementWorkspace();
+    await workspace.ready;
+    renderWorkbenchMachinery();
+  },
   canEditPhotogrammetry: record => record.kind === '3D Tiles' && canEditPhotogrammetry(),
   getPhotogrammetryContextKey,
   getContextKey: getSceneLibraryContextKey,
@@ -3708,9 +3713,29 @@ function syncSceneDisplay(): void {
   for (const layer of imports) applyImportDisplay(layer);
   applyPendingCadDisplay();
 }
-function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boolean): void {
+function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boolean, change?: { ids: readonly string[]; labelsChanged?: boolean }): void {
+  const previousOverrides = sceneDisplayOverrides;
   sceneDisplayOverrides = overrides;
   publishScenePresentation();
+  // A loaded CAD already owns its GPU batches. A directory toggle only needs
+  // their collection show flag; unrelated editors/renderers must not refresh.
+  // Context, restore, permission and AR transitions retain the full path below.
+  const changed = change?.ids.length ? new Set(change.ids) : undefined;
+  // Preference limits can also evict an older override. Restore every affected
+  // owner when any added, changed or removed key lies outside this CAD action.
+  if (change && changed && !change.labelsChanged && !videoModelOverlay?.active
+    && [...Object.keys(previousOverrides), ...Object.keys(overrides)].every(key => changed.has(key)
+      || Object.hasOwn(previousOverrides, key) && Object.hasOwn(overrides, key) && previousOverrides[key] === overrides[key])
+    && change.ids.every(key => {
+    if (!key.startsWith('layer:')) return false;
+    const id = key.slice(6);
+    return imports.some(layer => layer.id === id && layer.kind === 'CAD') || !!cadLoads.get(id);
+  })) {
+    for (const layer of imports) if (changed.has(`layer:${layer.id}`)) applyImportDisplay(layer);
+    applyPendingCadDisplay();
+    viewer.scene.requestRender();
+    return;
+  }
   for (const plan of undergroundPipelines?.getDisplayItems() ?? []) undergroundPipelines?.setPlanVisible(plan.id, overrides[`pipeline:${plan.id}`] ?? plan.visible);
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) surfaceEdits?.setPlanVisible(plan.id, overrides[`surface-edit:${plan.id}`] ?? plan.visible);
   applyPendingCadDisplay();

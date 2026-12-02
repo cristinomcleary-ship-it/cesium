@@ -26,7 +26,7 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith('.js'))?.text || bundle.outputFiles[0].text });
   await page.evaluate(() => {
     window.calls = 0; window.reported = [];
-    window.panel = new DisplayTest.SceneDisplayPanel(document.querySelector('#host'), { onApply: () => {}, onError: text => reported.push(text) });
+    window.panel = new DisplayTest.SceneDisplayPanel(document.querySelector('#host'), { onApply: () => {}, onError: text => reported.push(text), confirmRemoval: () => true });
     window.rows = [
       { id: 'asset:A', name: '吊机 A', category: '模型', visible: true, remove: () => { calls++; return new Promise(resolve => window.finish = resolve); } },
       { id: 'asset:B', name: '桥墩 B', category: '模型', visible: true },

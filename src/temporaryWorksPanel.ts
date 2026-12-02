@@ -435,6 +435,8 @@ export class TemporaryWorksPanel {
         const clippingEnabled=entry.data.hardening?.clippingEnabled??false;
         built.plan={...built.plan,hardening:entry.data.hardening,surface:{...built.plan.surface!,clippingEnabled}};
         if("setClippingEnabled" in built.handle)built.handle.setClippingEnabled(clippingEnabled);
+        // The photography may finish loading or disappear while the candidate waits for GPU readiness.
+        if("setTileset" in built.handle)built.handle.setTileset(this.options.getTilesets().find(m=>m.id===entry.data.modelId)?.tileset);
         const old=this.handles.get(entry.id);
         this.handles.set(entry.id,built.handle); built.handle.show=this.visible(entry.data);
         old?.destroy(); this.surfaceReady.add(entry.id);

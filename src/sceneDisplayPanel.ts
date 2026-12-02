@@ -30,8 +30,10 @@ export type SceneDisplayItem = {
   /** Cancel a pending load while preserving any saved original and display preferences. */
   cancel?: () => void | Promise<void>;
 };
+/** Present only for an explicit visibility action; context/recovery applies remain complete. */
+export type SceneDisplayVisibilityChange = { ids: readonly string[]; labelsChanged?: boolean };
 export type SceneDisplayPanelOptions = {
-  onApply: (overrides: Record<string, boolean>, labelsVisible: boolean) => void;
+  onApply: (overrides: Record<string, boolean>, labelsVisible: boolean, change?: SceneDisplayVisibilityChange) => void;
   onError?: (message: string) => void;
   confirmRemoval?: (message: string) => boolean;
 };
@@ -120,7 +122,7 @@ export class SceneDisplayPanel {
   /** Legacy display entry points use the same personal override, avoiding competing switches. */
   setVisibility(ids: readonly string[], visible: boolean): void {
     if (this.disposed) return;
-    this.store.setVisibility(ids, visible); this.render(); this.apply();
+    this.store.setVisibility(ids, visible); this.renderVisibility(); this.apply(false, { ids });
   }
 
   get labelsVisible(): boolean { return this.store.labelsVisible; }
@@ -159,8 +161,9 @@ export class SceneDisplayPanel {
       this.query = ""; this.selected.clear(); this.editor = undefined; this.message = ""; this.error = false;
       this.find<HTMLInputElement>('[data-role="search"]').value = "";
     } else this.selected = new Set([...this.selected].filter(id => seen.has(id)));
-    const signature = JSON.stringify([this.store.scopeKey, this.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, item.detail, !!item.locate, !!item.edit, item.editLabel, !!item.appearance, !!item.occlusion, item.occlusionState, !!item.remove, !!item.cancel, item.removalPreservesResource, item.removalKind, item.removalDescription, item.removalConfirmedByHost])]);
+    const signature = JSON.stringify([this.store.scopeKey, this.items.map(item => [item.id, item.name, item.category, item.visibilityAvailable, item.detail, !!item.locate, !!item.edit, item.editLabel, !!item.appearance, !!item.occlusion, item.occlusionState, !!item.remove, !!item.cancel, item.removalPreservesResource, item.removalKind, item.removalDescription, item.removalConfirmedByHost])]);
     if (changed || signature !== this.directorySignature) { this.directorySignature = signature; this.render(); }
+    else this.renderVisibility();
     // Pose/status refreshes do not change visibility. Rebuilt hosts may explicitly
     // call reapply(); directory refreshes must not redraw an unchanged scene.
     this.apply();
@@ -177,13 +180,13 @@ export class SceneDisplayPanel {
   private removalKey(id: string): string { return JSON.stringify([this.store.scopeKey, id]); }
   private setMessage(message: string, error = false): void { this.message = message; this.error = error; this.renderStatus(); if (error) this.options.onError?.(message); }
 
-  private apply(force = false): void {
+  private apply(force = false, change?: SceneDisplayVisibilityChange): void {
     if (this.disposed || this.applying || !this.store.scopeKey) return;
     const overrides = this.store.getOverrides();
-    const signature = JSON.stringify([this.store.scopeKey, this.items.map(item => [item.id, item.visible, item.visibilityAvailable]).sort(([a], [b]) => String(a).localeCompare(String(b))), Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b)), this.store.labelsVisible]);
+    const signature = JSON.stringify([this.store.scopeKey, this.items.map(item => [item.id, this.store.isVisible(item.id), item.visibilityAvailable]).sort(([a], [b]) => String(a).localeCompare(String(b))), Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b)), this.store.labelsVisible]);
     if (!force && signature === this.appliedSignature) return;
     this.appliedSignature = signature; this.applying = true;
-    try { this.options.onApply(overrides, this.store.labelsVisible); }
+    try { this.options.onApply(overrides, this.store.labelsVisible, change); }
     catch (error) { this.setMessage("显示调整未完成：" + errorText(error), true); }
     finally { this.applying = false; }
   }
@@ -197,6 +200,45 @@ export class SceneDisplayPanel {
     }
     for (const action of ["show-all", "hide-all", "select-matches"]) this.find<HTMLButtonElement>(`[data-action="${action}"]`).disabled = !this.items.length;
     this.renderSelection(); this.renderEditor(); this.renderList(); this.renderStatus();
+  }
+  /** Visibility never changes membership or search results. Keep the existing rows,
+   * focus and scroll position instead of rebuilding a large directory per click. */
+  private renderVisibility(): void {
+    this.find('[data-role="display-count"]').textContent = `${this.items.filter(item => this.store.isVisible(item.id)).length} / ${this.items.length} 显示`;
+    this.find<HTMLInputElement>('[data-role="labels-visible"]').checked = this.store.labelsVisible;
+    for (const row of this.root.querySelectorAll<HTMLElement>('[data-display-id]')) {
+      const item = this.item(row.dataset.displayId!);
+      if (!item) continue;
+      const visible = this.store.isVisible(item.id);
+      if (row.classList.contains('is-hidden') === !visible) continue;
+      row.classList.toggle('is-hidden', !visible);
+      const toggle = row.querySelector<HTMLButtonElement>('[data-action="item-visibility"]')!;
+      toggle.textContent = item.visibilityAvailable === false ? '待布置' : visible ? '显示' : '隐藏';
+      toggle.setAttribute('aria-pressed', String(visible));
+      toggle.setAttribute('aria-label', item.visibilityAvailable === false ? `${item.name}尚未布置，配置并保存后可切换显示` : `${visible ? '隐藏' : '显示'}${item.name}`);
+      const locate = row.querySelector<HTMLButtonElement>('[data-action="item-locate"]');
+      if (locate) { locate.disabled = !visible || this.removing.has(this.removalKey(item.id)); locate.title = visible ? '定位此对象' : '先显示此对象再定位'; }
+    }
+    const counts = new Map<string, { visible: number; total: number }>();
+    for (const item of this.items) {
+      let count = counts.get(item.category);
+      if (!count) { count = { visible: 0, total: 0 }; counts.set(item.category, count); }
+      count.total++; if (this.store.isVisible(item.id)) count.visible++;
+    }
+    for (const section of this.root.querySelectorAll<HTMLElement>('details[data-category]')) {
+      const count = counts.get(section.dataset.category!);
+      if (count) section.querySelector('.sdp-count')!.textContent = `${count.visible}/${count.total}`;
+    }
+    const groups = new Map(this.store.getGroups().map(group => [group.id, group]));
+    for (const card of this.root.querySelectorAll<HTMLElement>('.sdp-group[data-group-id]')) {
+      const group = groups.get(card.dataset.groupId!);
+      if (!group) continue;
+      const members = group.members.filter(id => this.itemsById.has(id));
+      const state = this.store.groupState(group.id), toggle = card.querySelector<HTMLInputElement>('[data-toggle-group]')!;
+      toggle.checked = state === 'all'; toggle.indeterminate = state === 'some'; toggle.disabled = state === 'empty';
+      card.querySelector('.sdp-count')!.textContent = `${members.filter(id => this.store.isVisible(id)).length}/${members.length} 显示`;
+    }
+    this.renderStatus();
   }
   private renderStatus(): void {
     const status = this.find('[data-role="status"]'), message = this.store.persistenceError || this.message;
@@ -315,8 +357,8 @@ export class SceneDisplayPanel {
       if (input.checked) this.selected.add(input.dataset.selectItem); else this.selected.delete(input.dataset.selectItem);
       this.renderSelection();
       for (const checkbox of this.root.querySelectorAll<HTMLInputElement>("[data-select-item]")) checkbox.checked = this.selected.has(checkbox.dataset.selectItem!);
-    } else if (input.dataset.role === "labels-visible") { this.store.setLabelsVisible(input.checked); this.render(); this.apply(); }
-    else if (input.dataset.toggleGroup) { this.store.setGroupVisibility(input.dataset.toggleGroup, input.checked); this.render(); this.apply(); }
+    } else if (input.dataset.role === "labels-visible") { this.store.setLabelsVisible(input.checked); this.renderVisibility(); this.apply(false, { ids: [], labelsChanged: true }); }
+    else if (input.dataset.toggleGroup) { const ids = this.group(input.dataset.toggleGroup)?.members ?? []; this.setVisibility(ids, input.checked); }
   }
   private group(id: string): SceneDisplayGroup | undefined { return this.store.getGroups().find(group => group.id === id); }
   async removeItem(id: string): Promise<void> {
@@ -372,10 +414,10 @@ export class SceneDisplayPanel {
   private async action(action: string, button: HTMLButtonElement): Promise<void> {
     if (this.disposed) return;
     try {
-      if (action === "show-all" || action === "hide-all") { this.store.setVisibility(this.items.map(item => item.id), action === "show-all"); this.render(); this.apply(); }
-      else if (action === "category-show" || action === "category-hide") { this.store.setVisibility(this.items.filter(item => item.category === button.dataset.category).map(item => item.id), action === "category-show"); this.render(); this.apply(); }
-      else if (action === "item-visibility") { const id = button.dataset.itemId!; this.store.setVisibility([id], !this.store.isVisible(id)); this.render(); this.apply(); }
-      else if (action === "group-show" || action === "group-hide") { this.store.setGroupVisibility(button.dataset.groupId!, action === "group-show"); this.render(); this.apply(); }
+      if (action === "show-all" || action === "hide-all") this.setVisibility(this.items.map(item => item.id), action === "show-all");
+      else if (action === "category-show" || action === "category-hide") this.setVisibility(this.items.filter(item => item.category === button.dataset.category).map(item => item.id), action === "category-show");
+      else if (action === "item-visibility") { const id = button.dataset.itemId!; this.setVisibility([id], !this.store.isVisible(id)); }
+      else if (action === "group-show" || action === "group-hide") this.setVisibility(this.group(button.dataset.groupId!)?.members ?? [], action === "group-show");
       else if (action === "view-categories" || action === "view-groups") { this.store.setView(action === "view-groups" ? "groups" : "categories"); this.render(); }
       else if (action === "select-matches") { for (const item of this.items.filter(item => this.matches(item))) this.selected.add(item.id); this.render(); }
       else if (action === "clear-selection") { this.selected.clear(); this.render(); }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { SceneDisplayStore } from './sceneDisplayStore.ts';
-import type { SceneDisplayItem } from './sceneDisplayPanel.ts';
+import type { SceneDisplayItem, SceneDisplayVisibilityChange } from './sceneDisplayPanel.ts';
 
 // Exercise directory lifecycle independently of browser layout; the browser
 // acceptance covers rendered controls. Production CSS needs no CPU-test loader.
@@ -14,16 +14,19 @@ const { SceneDisplayPanel } = await import('./sceneDisplayPanel.ts');
 function fixture() {
   const values = new Map<string, string>(), search = { value: '' };
   const store = new SceneDisplayStore({ getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); } });
-  let renders = 0, applies = 0;
+  let renders = 0, visibilityRenders = 0, applies = 0;
+  const applyChanges: Array<SceneDisplayVisibilityChange | undefined> = [];
   // Skip DOM construction while invoking the actual setContext/remove/apply
   // methods and preference store, including asynchronous host updates.
   const panel = Object.assign(Object.create(SceneDisplayPanel.prototype), {
     store, items: [], itemsById: new Map(), selected: new Set(), query: '', editor: undefined, message: '', error: false,
     applying: false, disposed: false, directorySignature: '', appliedSignature: '', contextRevision: 0, removing: new Set(),
-    options: { onApply: () => { applies++; }, confirmRemoval: () => true },
+    options: { onApply: (_overrides: Record<string, boolean>, _labels: boolean, change?: SceneDisplayVisibilityChange) => { applies++; applyChanges.push(change); }, confirmRemoval: () => true },
     find: () => search, render: () => { renders++; }, renderList: () => undefined, renderStatus: () => undefined,
+    // Like render(), this is a DOM-only operation; browser regressions cover its controls.
+    renderVisibility: () => { visibilityRenders++; },
   });
-  return { panel, store, renders: () => renders, applies: () => applies };
+  return { panel, store, renders: () => renders, visibilityRenders: () => visibilityRenders, applies: () => applies, applyChanges };
 }
 const item = (overrides: Partial<SceneDisplayItem> = {}): SceneDisplayItem => ({ id: 'machine:one', name: '吊机', category: '施工机械', visible: true, ...overrides });
 
@@ -37,6 +40,25 @@ test('unchanged directory refreshes update callbacks without rerendering or appl
   f.panel.setContext('project', 'actor', [item({ name: '已改名', edit: () => undefined })]);
   assert.equal(f.renders(), renders + 1); assert.equal(f.applies(), applies, 'a name update does not redraw scene visibility');
   f.panel.reapply(); assert.equal(f.applies(), applies + 1, 'hosts retain an explicit renderer-rebuild hook');
+});
+
+test('visibility actions identify affected IDs while default synchronization stays quiet and recovery stays complete', () => {
+  const f = fixture(), id = 'layer:cad', rows = [item({ id, category: 'CAD 图纸' })];
+  f.panel.setContext('project', 'actor', rows);
+  assert.equal(f.applyChanges.at(-1), undefined, 'initial context restores every scene owner');
+  const renders = f.renders(), applies = f.applies();
+  f.panel.setVisibility([id], false);
+  assert.deepEqual(f.applyChanges.at(-1), { ids: [id] });
+  assert.equal(f.renders(), renders, 'a visibility action does not recreate the directory');
+  assert.equal(f.visibilityRenders(), 1); assert.equal(f.applies(), applies + 1);
+  assert.equal(f.store.isVisible(id), false);
+  f.panel.setContext('project', 'actor', [{ ...rows[0], visible: false }]);
+  assert.equal(f.applies(), applies + 1, 'saving the same effective visibility does not apply it twice');
+  f.panel.reapply();
+  assert.equal(f.applyChanges.at(-1), undefined, 'renderer recovery bypasses the CAD-only fast path');
+  assert.equal(f.applies(), applies + 2);
+  f.panel.setContext('another-project', 'actor', rows);
+  assert.equal(f.applyChanges.at(-1), undefined); assert.equal(f.store.isVisible(id), true);
 });
 
 test('model appearance actions remain separate from position editing and refresh their labels', async () => {

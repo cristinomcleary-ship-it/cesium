@@ -178,6 +178,19 @@ try {
     await row.locator('[data-action="item-visibility"]').click();await frames();assert.equal((await pipelineRuntime(planId)).objects[0].show,true);
     await screenshot('03-restored-directory');return {recordRestored:true,visibilityObservedOnActualPrimitive:true};
   });
+  await check('direct-presentation-entry-restores-and-locates-saved-pipeline',async()=>{
+    await page.goto(origin+'/?screen=display',{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>window.__managementWorkspace?.ui?.getSnapshot()?.projectId,undefined,{timeout:60000});
+    await page.evaluate(()=>{window.__pipelineRenderErrors=[];window.__managementWorkspace.viewer.scene.renderError.addEventListener((_scene,error)=>window.__pipelineRenderErrors.push(String(error.stack||error)));});
+    await page.locator('body.scene-presentation-open').waitFor({state:'attached'});
+    const entry=page.locator('[data-sp-category="地下管线"]');await page.waitForFunction(()=>document.querySelector('[data-sp-category="地下管线"] strong')?.textContent==='1',undefined,{timeout:60000});
+    await entry.click();const object=page.locator(`[data-sp-object="pipeline:${planId}"]`);await object.waitFor({state:'visible'});
+    await page.waitForFunction(id=>!document.querySelector(`[data-sp-object="pipeline:${id}"]`)?.disabled,planId,{timeout:60000});
+    await frames();const before=await pipelineRuntime(planId);assert.equal(before.objects.length,1);assert.equal(before.objects[0].show,true);assert.equal(before.objects[0].depth,false);
+    await object.click();await frames();assert.equal(await page.locator('body.scene-presentation-open').count(),1);assert.equal((await plans())[0].id,planId);
+    await screenshot('03-direct-presentation-pipeline');await page.locator('[data-sp-action="workbench"]').click();
+    return{restoredWithoutOpeningEditor:true,pipelineOverview:1,actualPrimitiveVisible:true,pipeOnlyXray:true,locatedFromPresentation:true};
+  });
   await check('directory-edit-roundtrip-and-revision-save',async()=>{
     const row=await openDirectoryRow();await row.locator('[data-action="item-edit"]').click();await panel().waitFor({state:'visible'});
     assert.equal(await field('diameter').inputValue(),'1000');assert.equal(await field('cover').inputValue(),'1');assert.equal(await field('color-text').inputValue(),'#ffad42');assert.notEqual(await field('feature').inputValue(),'');

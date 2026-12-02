@@ -85,7 +85,8 @@ try {
     let sceneDisplayOverrides = {}, resumeVideoOverlayInteractions;
     let sceneLibraryContextFingerprint = '', sceneLibraryContextRevision = 0;
     let photogrammetryContextFingerprint = '', photogrammetryContextRevision = 0, photogrammetryEditContext;
-    const markupTools = undefined, temporaryWorks = undefined, modelQualityTrackers = new Map(), videoArFusion = { invalidateProjection() {} }, modelAppearancePanel = { close() {} };
+    const markupTools = undefined, temporaryWorks = undefined, undergroundPipelines = undefined, modelQualityTrackers = new Map(), videoArFusion = { invalidateProjection() {} }, modelAppearancePanel = { close() {} };
+    const publishScenePresentation = () => {};
     ${hostCode}`)(
     { getWorkbenchLayerAccess: () => permissions, getWorkbenchMachineryState: () => context, canEditSceneLibraryModels: () => photoCanEdit && permissions.models, setWorkbenchDisplayVisibility() {} }, imports, owner, viewer, () => scheduled++, { select() {}, getSelected: () => undefined, endEditing() {} }, { saveView() {}, render() {} }, { labelsVisible: true }, globalThis.document, surfaceEdits, cadLoads, sceneEffectsCoordinator, photogrammetryEditor);
   owner.options = { getImports: host.getImports, getRecord: () => undefined, onExit: host.onExit, canAccessVideo: host.canAccessVideo, suspendExternalSceneEffects: host.suspendExternalSceneEffects };

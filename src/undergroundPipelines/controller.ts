@@ -40,6 +40,7 @@ export class UndergroundPipelinesController {
   private plans: PipelinePlan[] = [];
   private visible: Record<string, boolean> = {};
   private renderErrors = new Map<string, string>();
+  private renderedPlans = new Set<string>();
   private draft: PipelineDraft = freshDraft();
   private editing?: PipelinePlan;
   private preview?: PipelinePlan;
@@ -123,7 +124,7 @@ export class UndergroundPipelinesController {
   setContext(context: PipelineContext | null): void {
     if (this.disposed || this.contextKey(context) === this.contextKey(this.context)) return;
     this.contextEpoch++; this.load?.abort(); this.cancelTask(); this.endPicking();
-    this.context = context ? { ...context } : null; this.plans = []; this.visible = {}; this.renderErrors.clear();
+    this.context = context ? { ...context } : null; this.plans = []; this.visible = {}; this.renderErrors.clear(); this.renderedPlans.clear();
     this.scene.clear(); this.resetDraft(); this.drawing = undefined; this.sourceFile = undefined;
     this.panel.setDrawing({ features: [], warnings: [] }, '');
     this.notify(context ? '正在读取当前项目的地下管线…' : '当前项目或账号没有模型及资料访问权限。', !context);
@@ -139,13 +140,18 @@ export class UndergroundPipelinesController {
       const listing = await this.store.list(context.projectId, task.signal);
       if (!isCurrentLoad()) return;
       this.plans = listing.plans;
+      // Publish saved records immediately, but do not offer locate until their
+      // scene resource exists. Long restores must not hide completed pipelines.
+      this.options.onChanged();
       for (const plan of this.plans) {
+        if (!isCurrentLoad()) return;
         try {
           if (!this.scene.canFit(plan, plan.id)) throw new Error('累计显示顶点超过预算，本方案已保存但暂未载入。');
           const node = await preparePipelineNode(plan, plan.id, task.signal);
           if (!isCurrentLoad()) { node.primitive.destroy(); return; }
-          this.scene.put(node); this.scene.setVisible(plan.id, this.visible[plan.id] ?? true);
+          this.scene.put(node); this.renderedPlans.add(plan.id); this.scene.setVisible(plan.id, this.visible[plan.id] ?? true);
         } catch (error) { if (task.signal.aborted) return; this.renderErrors.set(plan.id, message(error)); }
+        this.options.onChanged();
       }
       if (!isCurrentLoad()) return;
       this.notify(this.renderErrors.size ? `已读取 ${this.plans.length} 条管线，${this.renderErrors.size} 条显示未完成；详见对象目录。`
@@ -287,9 +293,9 @@ export class UndergroundPipelinesController {
         }
         this.assertTask(token);
         this.plans = [...this.plans.filter(item => item.id !== saved.id), saved];
-        this.editing = saved; this.preview = undefined; this.dirty = false; this.renderErrors.delete(saved.id);
+        this.editing = saved; this.preview = undefined; this.dirty = false; this.renderErrors.delete(saved.id); this.renderedPlans.delete(saved.id);
         node.plan = saved; this.scene.remove('preview');
-        try { this.scene.put(node); node = undefined; this.scene.setVisible(saved.id, this.visible[saved.id] ?? true); }
+        try { this.scene.put(node); node = undefined; this.renderedPlans.add(saved.id); this.scene.setVisible(saved.id, this.visible[saved.id] ?? true); }
         catch (error) { this.renderErrors.set(saved.id, message(error)); }
         this.notify(this.renderErrors.has(saved.id) ? '管线已保存，但显示失败；原始资料已保留，请刷新后重试。'
           : '管线已保存。碰撞结果仅代表本次模型状态，重新编辑或模型移动后需要复核。', this.renderErrors.has(saved.id)); this.options.onChanged();
@@ -325,13 +331,13 @@ export class UndergroundPipelinesController {
           if (fresh.plans.some(item => item.id === id)) throw error;
         }
         this.assertTask(token);
-        this.scene.remove(id); this.plans = this.plans.filter(item => item.id !== id); delete this.visible[id]; this.renderErrors.delete(id);
+        this.scene.remove(id); this.plans = this.plans.filter(item => item.id !== id); delete this.visible[id]; this.renderErrors.delete(id); this.renderedPlans.delete(id);
         if (this.editing?.id === id) this.resetDraft(); this.notify('已删除管线，原始图纸与模型保留。'); this.options.onChanged(); return true;
       } finally { this.finishTask(token); }
     } catch (error) { this.taskError(error, token, '删除未确认，请刷新记录核对：'); return false; }
   }
   getDisplayItems() { return this.plans.map(plan => ({ id: plan.id, name: plan.name, visible: this.visible[plan.id] ?? true,
-    available: !this.renderErrors.has(plan.id), detail: this.renderErrors.get(plan.id) ?? `外径 ${plan.diameterMm} mm · 管顶埋深 ${plan.coverDepth} m · 碰撞需复核${this.referenceCurrent(plan.reference) ? '' : ' · 参考需复核'}` })); }
+    available: this.renderedPlans.has(plan.id) && !this.renderErrors.has(plan.id), detail: this.renderErrors.get(plan.id) ?? (!this.renderedPlans.has(plan.id) ? '正在载入管线…' : `外径 ${plan.diameterMm} mm · 管顶埋深 ${plan.coverDepth} m · 碰撞需复核${this.referenceCurrent(plan.reference) ? '' : ' · 参考需复核'}`) })); }
   setPlanVisible(id: string, visible: boolean): void { if (this.visible[id] === visible) return; this.visible[id] = visible; this.scene.setVisible(id, visible); this.render(); }
   locatePlan(id: string): void { this.scene.locate(id); }
 

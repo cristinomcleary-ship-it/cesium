@@ -11,7 +11,8 @@ const originals = { window: globalThis.window, document: globalThis.document, fe
 const owners = [];
 before(async () => {
   const modules = {
-    cesium: `export class Cartesian3 { static clone(v){return {...v}} static equals(a,b){return JSON.stringify(a)===JSON.stringify(b)} }
+    cesium: `export class Cartesian3 { static clone(v){return {...v}} static equals(a,b){return JSON.stringify(a)===JSON.stringify(b)}
+      static equalsEpsilon(a,b,relative,absolute=relative){if(relative!==0)throw new Error('Startup pose must use an absolute epsilon');return ['x','y','z'].every(k=>Math.abs(a[k]-b[k])<=absolute)} }
       export class UrlTemplateImageryProvider{constructor(v){Object.assign(this,v)}}
       export const Cesium3DTileset={fromUrl:(...a)=>globalThis.__libraryRace.tiles(...a)};
       export const Model={fromGltfAsync:(...a)=>globalThis.__libraryRace.model(...a)};
@@ -87,7 +88,10 @@ function fixture() {
     return new Response(path.endsWith('.json') ? '{}' : 'saved bytes');
   };
   const remove = value => { if (!state.children.delete(value)) return false; value.destroy?.(); return true; };
-  const camera = { positionWC: {}, directionWC: {}, upWC: {}, moveStart: { addEventListener() {} }, moveEnd: { addEventListener() {} } };
+  const camera = { positionWC: { x: -5169952.778399037, y: 19294526.44171708, z: 13962242.763696924 },
+    directionWC: { x: .2116651501273294, y: -.789945094466887, z: -.5754864133489827 },
+    upWC: { x: .14894684397245808, y: -.5558771893322485, z: .817811340133361 },
+    moveStart: { addEventListener(listener) { state.cameraMoveStart = listener; } }, moveEnd: { addEventListener() {} } };
   const library = new SceneLibrary({
     viewer: { camera, scene: { requestRender() {}, primitives: { add(value) { state.children.add(value); state.attachedVisibility.push(value.show); return value; }, remove } },
       dataSources: { async add(value) { state.children.add(value); state.attachedVisibility.push(value.show); await state.addData(); return value; }, remove } },
@@ -110,7 +114,24 @@ function fixture() {
     const record = { version: 1, id, name: id, kind, settings, files, visible: true, createdAt: '2026-11-15', updatedAt: '2026-11-15' };
     library.records.set(id, record); state.serverRecords.set(id, record); return record;
   };
-  return { library, state, control, add };
+  return { library, state, control, add, camera };
+}
+
+test('initial camera orthonormalization noise does not cancel the saved startup view', () => {
+  const f = fixture();
+  f.camera.directionWC.z += Number.EPSILON; f.camera.upWC.y -= Number.EPSILON;
+  f.state.cameraMoveStart(); assert.equal(f.library.startupViewAllowed, true);
+  f.camera.positionWC.x += 5e-7;
+  f.state.cameraMoveStart(); assert.equal(f.library.startupViewAllowed, true);
+});
+
+for (const [axis, component, displacement] of [['positionWC', 'x', .00001], ['directionWC', 'z', 1e-10], ['upWC', 'y', 1e-10]]) {
+  test(`actual camera ${axis} movement still takes priority over startup restoration`, () => {
+    const f = fixture(); f.camera[axis][component] += displacement; f.state.cameraMoveStart();
+    assert.equal(f.library.startupViewAllowed, false);
+    f.camera[axis][component] -= displacement; f.state.cameraMoveStart();
+    assert.equal(f.library.startupViewAllowed, false, 'Returning to the initial pose cannot revoke prior user takeover');
+  });
 }
 
 test('the newest imagery choice wins and a late older candidate is disposed', async () => {

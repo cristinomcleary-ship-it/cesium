@@ -21,6 +21,7 @@ export type ScenePresentationSummary = {
     safety: number;
     markup: number;
     spatial: number;
+    pipelines: number;
   };
 };
 
@@ -37,7 +38,7 @@ export function summarizeScenePresentation(
 ): ScenePresentationSummary {
   const summary: ScenePresentationSummary = {
     total: items.length, visible: 0, hidden: 0, unplaced: 0, categories: [],
-    counts: { models: 0, machinery: 0, temporary: 0, safety: 0, markup: 0, spatial: 0 },
+    counts: { models: 0, machinery: 0, temporary: 0, safety: 0, markup: 0, spatial: 0, pipelines: 0 },
   };
   const categories = new Map<string, ScenePresentationCategory>();
   for (const item of items) {
@@ -57,6 +58,7 @@ export function summarizeScenePresentation(
     else if (name === '施工机械') summary.counts.machinery++;
     else if (name === '临建规划') summary.counts.temporary++;
     else if (name === '标绘对象') summary.counts.markup++;
+    else if (name === '地下管线') summary.counts.pipelines++;
     else if (SAFETY_CATEGORIES.has(name)) summary.counts.safety++;
     else if (SPATIAL_CATEGORIES.has(name)) summary.counts.spatial++;
   }

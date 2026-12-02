@@ -168,3 +168,45 @@ test('changing projects while automatic hardening elevation is pending cannot cr
   release({ ...reference, height: 12, sampleCount: 1, candidateIndex: 0 }); await running;
   assert.equal(f.p.preview, undefined); assert.deepEqual(f.rendered, []); assert.deepEqual(f.resolved, []); assert.deepEqual(f.errors, []);
 });
+
+for (const change of ['loaded', 'removed'] as const) test(`restored hardening binds current photography ${change} while its mesh is preparing`, async () => {
+  const f = fixture();
+  await f.p.runHardening(value({ initialElevationMode: 'manual' }));
+  const plan = structuredClone(f.p.preview.record) as TemporaryWorksPlan;
+  f.p.dropPreview(); f.rendered.length = 0;
+  f.p.records.set(plan.id, plan);
+  delete f.p.registerSurface;
+  let available = change === 'loaded' ? [] : [f.model];
+  f.p.options.getTilesets = () => available;
+  f.p.readInitialElevation = async () => { assert.fail('restoring saved hardening must not sample photography'); };
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let candidate: { show: boolean; destroyed: number; tileset: unknown } | undefined;
+  let associationAtPublish: unknown;
+  const associations: unknown[] = [];
+  f.p.options.viewer.renderHardeningForTest = (options: TemporaryWorksSurfaceOptions) => {
+    f.rendered.push(options);
+    let visible = true;
+    const handle = { destroyed: 0, tileset: options.tileset as unknown, ready, zoom() {},
+      get show() { return visible; },
+      set show(next: boolean) { visible = next; if (next) associationAtPublish = this.tileset; },
+      setTileset(next: unknown) { associations.push(next); this.tileset = next; },
+      setClippingEnabled() {}, destroy() { this.destroyed++; visible = false; } };
+    candidate = handle; entered(); return handle;
+  };
+  f.p.restoreDrawing(plan); await started;
+  assert.equal(f.p.handles.has(plan.id), false, 'pending candidates are outside the layer-refresh collection');
+  assert.equal(f.rendered[0].tileset, change === 'loaded' ? undefined : f.model.tileset);
+  available = change === 'loaded' ? [f.model] : [];
+  release(); await f.p.composition.whenIdle();
+  const expected = change === 'loaded' ? f.model.tileset : undefined;
+  assert.equal(f.p.handles.get(plan.id), candidate);
+  assert.equal(candidate!.tileset, expected);
+  assert.equal(associationAtPublish, expected, 'the current association must be installed before showing the surface');
+  assert.deepEqual(associations, [expected]);
+  assert.equal(f.rendered.length, 1, 'a photography change must not rebuild saved geometry');
+  assert.equal(candidate!.destroyed, 0);
+  assert.deepEqual(f.p.records.get(plan.id), plan); assert.deepEqual(f.saved, []); assert.deepEqual(f.errors, []);
+  f.p.composition.destroy();
+});

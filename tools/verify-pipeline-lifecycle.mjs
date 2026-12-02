@@ -23,6 +23,38 @@ try{
   page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',e=>report.pageErrors.push(e.message));
   await page.goto(new URL('/tools/fixtures/pipeline-lifecycle-ui.html',base).href,{waitUntil:'domcontentloaded',timeout:60000});
   await page.waitForFunction(()=>window.fixtureReady,{},{timeout:60000});
+  await check('presentation restores saved pipelines without opening the editor and publishes each completed object',async()=>{
+    const r=await page.evaluate(async()=>{
+      await fixture.fresh({open:false});const c=current.controller,ctl=current.control,second=fixture.deferred();
+      const plans=[fixture.savedPlan('first'),fixture.savedPlan('second')];current.state.plans=plans;
+      ctl.prepare=(plan,key)=>key==='second'?second.promise:Promise.resolve(fixture.syntheticNode(plan,key));
+      c.synchronize();await fixture.settle();
+      const pending={active:c.active,items:c.getDisplayItems().map(p=>({id:p.id,available:p.available})),published:current.state.changed,nodes:ctl.scene.nodes.size,writes:ctl.writes.length};
+      c.setPlanVisible('second',false);second.resolve(fixture.syntheticNode(plans[1],'second'));await fixture.settle();
+      const complete={items:c.getDisplayItems().map(p=>({id:p.id,available:p.available,visible:p.visible})),secondVisible:ctl.scene.visible.get('second'),writes:ctl.writes.length};
+      c.leave();return{pending,complete,nodesAfterLeave:ctl.scene.nodes.size};
+    });
+    assert.equal(r.pending.active,false);assert.deepEqual(r.pending.items,[{id:'first',available:true},{id:'second',available:false}]);
+    assert.ok(r.pending.published>=3,'Directory should publish the catalogue and completed first pipeline before the second finishes');assert.equal(r.pending.nodes,1);assert.equal(r.pending.writes,0);
+    assert.deepEqual(r.complete.items,[{id:'first',available:true,visible:true},{id:'second',available:true,visible:false}]);assert.equal(r.complete.secondVisible,false);assert.equal(r.complete.writes,0);assert.equal(r.nodesAfterLeave,2);
+  });
+  await check('failed pipeline restoration remains unavailable while other saved pipelines display',async()=>{
+    const r=await page.evaluate(async()=>{
+      await fixture.fresh({open:false});current.state.plans=[fixture.savedPlan('failed'),fixture.savedPlan('good')];
+      current.control.prepare=(plan,key)=>key==='failed'?Promise.reject(new Error('synthetic render failure')):Promise.resolve(fixture.syntheticNode(plan,key));
+      current.controller.synchronize();await fixture.settle();return {items:current.controller.getDisplayItems(),nodes:current.control.scene.nodes.size,writes:current.control.writes.length};
+    });
+    assert.equal(r.items[0].available,false);assert.match(r.items[0].detail,/synthetic render failure/);assert.equal(r.items[1].available,true);assert.equal(r.nodes,1);assert.equal(r.writes,0);
+  });
+  await check('permission revocation during saved-pipeline restoration discards the late candidate',async()=>{
+    const r=await page.evaluate(async()=>{
+      await fixture.fresh({open:false});const plan=fixture.savedPlan('late'),gate=fixture.deferred();current.state.plans=[plan];current.control.prepare=()=>gate.promise;
+      current.controller.synchronize();await fixture.settle();const pending=current.controller.getDisplayItems()[0].available;
+      current.state.context=null;current.controller.synchronize();const candidate=fixture.syntheticNode(plan,'late');gate.resolve(candidate);await fixture.settle();
+      return{pending,destroyed:candidate.primitive.destroyed,nodes:current.control.scene.nodes.size,items:current.controller.getDisplayItems().length,writes:current.control.writes.length};
+    });
+    assert.deepEqual(r,{pending:false,destroyed:true,nodes:0,items:0,writes:0});
+  });
   await check('pending initial list blocks editing and writes until restoration is complete',async()=>{
     const r=await page.evaluate(async()=>{const gate=fixture.deferred();await fixture.fresh({listGate:gate});const c=current.controller;c.changeDraft(fixture.draft());await c.makePreview();await c.save();const blocked={draft:c.hasDraft,writes:current.control.writes.length,prepares:current.control.prepares.length};gate.resolve({version:1,projectId:'safety:project',plans:[]});await fixture.settle();await fixture.preview();return{blocked,preview:!!c.preview,busy:c.isBusy};});
     assert.deepEqual(r.blocked,{draft:false,writes:0,prepares:0});assert.equal(r.preview,true);assert.equal(r.busy,false);

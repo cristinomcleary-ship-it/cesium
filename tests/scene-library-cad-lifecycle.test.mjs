@@ -107,9 +107,57 @@ test('catalogueReady releases callers before slow CAD restoration while ready st
   assert.equal(f.loadCalls(), 1); assert.equal(collection.show, false, 'saved-hidden CAD stays hidden while compiling');
   assert.deepEqual(f.attachedVisibility, [false], 'hidden CAD is already hidden when attached to the scene');
   assert.equal(f.imports.length, 0); assert.equal(f.cadLoads.get(f.record.id)?.resource, collection);
+  assert.equal(f.setViews.length, 0, 'saved camera restoration waits for CAD compilation to finish');
   f.compile.resolve(); await started;
   assert.equal(finished, true); assert.equal(f.imports.length, 1); assert.equal(f.cadLoads.get(f.record.id), undefined);
   assert.equal(f.setViews.length, 1, 'untouched startup still restores its saved camera');
+});
+
+test('startup publishes the catalogue but waits for project permissions before loading resources', async () => {
+  const f = fixture(), prepared = deferred();
+  f.owner.hooks.prepareStartup = () => prepared.promise;
+  const started = f.owner.start();
+  await f.owner.catalogueReady;
+  assert.equal(f.owner.records.size, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.parseCalls(), 0);
+  prepared.resolve(); await f.loadStarted.promise;
+  f.compile.resolve(); await started;
+  assert.equal(f.imports.length, 1);
+});
+
+test('startup overlaps two independent loads but keeps CAD behind the complete model dependency barrier', async () => {
+  const f = fixture({ savedView: false });
+  const records = ['Model', 'Model', 'Model', '3D Tiles', 'CAD', 'CAD'].map((kind, i) => ({ ...f.record, id: `source-${i}`, kind }));
+  globalThis.fetch = async () => Response.json({ records, problems: [] });
+  const gates = new Map(records.map(record => [record.id, deferred()])), startedIds = [], finished = new Set();
+  let active = 0, peak = 0;
+  f.owner.restore = async id => {
+    startedIds.push(id); peak = Math.max(peak, ++active);
+    await gates.get(id).promise; active--; finished.add(id);
+  };
+  const started = f.owner.start();
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  await turn(); assert.deepEqual(startedIds, ['source-3']);
+  gates.get('source-3').resolve(); await turn();
+  assert.deepEqual(startedIds, ['source-3', 'source-0', 'source-1']);
+  gates.get('source-0').resolve(); await turn(); assert.equal(startedIds.at(-1), 'source-2');
+  gates.get('source-2').resolve(); await turn();
+  assert(!startedIds.includes('source-4'), 'model-dependent CAD must wait for the remaining model');
+  gates.get('source-1').resolve(); await turn(); assert.equal(startedIds.at(-1), 'source-4');
+  assert(!startedIds.includes('source-5'), 'CAD compilation stays serial');
+  gates.get('source-4').resolve(); await turn(); gates.get('source-5').resolve(); await started;
+  assert.equal(peak, 2); assert.equal(finished.size, records.length);
+});
+
+test('a manual video choice during permission preparation is never replaced by startup', async () => {
+  const f = fixture({ savedView: false }), prepared = deferred(), ids = [];
+  globalThis.fetch = async () => Response.json({ records: [{ ...f.record, kind: 'Drone Video' }], problems: [] });
+  f.owner.hooks.prepareStartup = () => prepared.promise;
+  f.owner.restore = async id => { ids.push(id); };
+  const started = f.owner.start(); await f.owner.catalogueReady;
+  f.owner.invalidatePendingVideoRestore(); prepared.resolve(); await started;
+  assert.deepEqual(ids, []);
 });
 
 test('visibility changed while CAD is restoring survives both publication and the final restored record update', async () => {
@@ -271,13 +319,23 @@ for (const interaction of ['camera.moveStart', 'markSceneInteraction']) {
   test(`${interaction} during slow startup prevents the old saved view from replacing the user's new camera`, async () => {
     const f = fixture(); const started = f.owner.start();
     await f.owner.catalogueReady; await f.loadStarted.promise;
+    const viewsBeforeInteraction = f.setViews.length;
+    assert.equal(viewsBeforeInteraction, 0, 'the saved view remains deferred while slow geometry restores');
     f.camera.positionWC = { x: 100, y: 200, z: 300 };
     if (interaction === 'camera.moveStart') f.camera.moveStart.raiseEvent(); else f.owner.markSceneInteraction();
     f.compile.resolve(); await started;
-    assert.equal(f.setViews.length, 0); assert.equal(f.imports.length, 1);
+    assert.equal(f.setViews.length, viewsBeforeInteraction, 'background completion cannot move the new camera'); assert.equal(f.imports.length, 1);
     assert.deepEqual(f.owner.lastMapView.position, [100, 200, 300]);
   });
 }
+
+test('camera takeover before access readiness prevents the deferred saved view from replacing it', async () => {
+  const f = fixture(), prepared = deferred(); f.owner.hooks.prepareStartup = () => prepared.promise;
+  const started = f.owner.start(); await f.owner.catalogueReady;
+  f.camera.positionWC = { x: 100, y: 200, z: 300 }; f.owner.markSceneInteraction();
+  prepared.resolve(); await f.loadStarted.promise; f.compile.resolve(); await started;
+  assert.equal(f.setViews.length, 0); assert.deepEqual(f.owner.lastMapView.position, [100, 200, 300]);
+});
 
 test('the delayed initial moveStart at the constructor camera pose does not suppress normal saved-view restoration', async () => {
   const f = fixture(); const started = f.owner.start();

@@ -2,6 +2,7 @@
 <style>body{margin:0;background:#071525;color:#eef9ff;font:14px sans-serif}#panel{width:620px;max-width:100%;margin:auto;min-height:100vh}</style>
 <div id="panel"></div><script type="module">
 import { UndergroundPipelinesController, photographyTransform } from '/src/undergroundPipelines/controller.ts';
+import { buildPipelinePlan } from '/src/undergroundPipelines/definition.ts';
 import { Matrix4 } from 'cesium';
 import { control, syntheticNode } from './pipeline-lifecycle-boundary.js';
 const deferred = () => { let resolve,reject; const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}; };
@@ -24,13 +25,14 @@ window.fixture = {
     const viewer={canvas:document.createElement('canvas'),scene:{preUpdate:{addEventListener(fn){control.watch=fn;return()=>{control.watch=undefined};}}},camera:{flyToBoundingSphere(){}}};
     const controller=new UndergroundPipelinesController({viewer,root:document.querySelector('#panel'),store,getContext:()=>state.context,getPhotographies:()=>state.context?[photo]:[],getModels:()=>state.models,
       beginInteractionSession:()=>()=>{},onChanged:()=>state.changed++,onVisibilityChange:(id,v)=>controller.setPlanVisible(id,v),toast:(...a)=>state.toasts.push(a)});
-    current={controller,state,photo,model,control};window.current=current;window.confirm=()=>true;controller.open();
+    current={controller,state,photo,model,control};window.current=current;window.confirm=()=>true;if(options.open!==false)controller.open();
     if(!options.listGate)await settle();return true;
   },
   draft(){return {name:'合成管线',diameterMm:300,coverDepth:1.5,color:'#35d7ff',
     source:{fileName:'synthetic.dxf',sha256:'a'.repeat(64),parserVersion:1,feature:{id:'line',layer:'PIPE',sourceType:'LINE',closed:false,points:[{x:0,y:0},{x:35,y:0}]}},
     coordinates:{mode:'local',referenceX:0,referenceY:0,longitude:120,latitude:30,rotation:0,unit:'m',axisOrder:'eastNorth'},
     reference:{modelId:'photo',modelName:'合成摄影',longitude:120,latitude:30,height:20,transform:photographyTransform(current.photo.tileset),pickedAt:'2026-12-02T00:00:00.000Z'}};},
+  savedPlan(id){return buildPipelinePlan(this.draft(),{id,projectId:current.state.context.projectId,revision:1});},
   async preview(){current.controller.changeDraft(this.draft());await current.controller.makePreview();},
 };
 window.fixtureReady=true;

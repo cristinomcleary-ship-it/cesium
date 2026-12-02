@@ -40,6 +40,8 @@ type Hooks = {
   /** Photography also tracks edit-grant changes without invalidating unrelated restores. */
   getPhotogrammetryContextKey?: () => string;
   libraryChanged?: () => void;
+  /** Establish the project/access identity before any asynchronous resource restore. */
+  prepareStartup?: () => Promise<void>;
   /** Capture the initiating display scope; invoke only after durable deletion. */
   prepareRecordDeletion?: (id: string) => (() => void) | undefined;
 };
@@ -93,9 +95,12 @@ export class SceneLibrary {
     const initialPosition = Cartesian3.clone(camera.positionWC), initialDirection = Cartesian3.clone(camera.directionWC), initialUp = Cartesian3.clone(camera.upWC);
     camera.moveStart.addEventListener(() => {
       // Cesium can emit main's initial setView on its next frame, after this
-      // library is constructed. Only a changed pose represents a new takeover.
-      if (!Cartesian3.equals(camera.positionWC, initialPosition) || !Cartesian3.equals(camera.directionWC, initialDirection)
-        || !Cartesian3.equals(camera.upWC, initialUp)) this.markSceneInteraction();
+      // library is constructed and orthonormalize its axes by a few floating-point
+      // ulps. Ignore only that numerical noise; earth-centered coordinates must
+      // not enlarge the tolerance through a relative epsilon.
+      if (!Cartesian3.equalsEpsilon(camera.positionWC, initialPosition, 0, 1e-6)
+        || !Cartesian3.equalsEpsilon(camera.directionWC, initialDirection, 0, 1e-12)
+        || !Cartesian3.equalsEpsilon(camera.upWC, initialUp, 0, 1e-12)) this.markSceneInteraction();
     });
   }
   /** A late background restore must not move a camera the user has already taken over. */
@@ -145,7 +150,8 @@ export class SceneLibrary {
     return this.ready;
   }
   private async initialize() {
-    const startupVideoCurrent = this.captureVideoSelectionGuard();
+    const startupVideoIntent = this.videoSelectionIntent;
+    const initialVideoCurrent = this.captureVideoSelectionGuard();
     this.render();
     try {
       const listing = await libraryRequest<LibraryListing>("/records");
@@ -162,17 +168,35 @@ export class SceneLibrary {
       }
       this.catalogueLoaded?.(); this.catalogueLoaded = undefined;
       if (listing.problems.length) this.error = listing.problems.map(p => p.error).join("；");
-      const priority = (kind: LibraryKind) => ({ "3D Tiles": 0, Model: 1, CAD: 2, GIS: 3, Imagery: 4, "Drone Video": 5 })[kind];
+      // Catalogue consumers may initialize in parallel, but resources must capture
+      // the settled permission identity rather than an anonymous startup context.
+      await this.hooks.prepareStartup?.();
+      const preparedVideoCurrent = this.captureVideoSelectionGuard();
+      const startupVideoCurrent = () => startupVideoIntent === this.videoSelectionIntent
+        && (this.hooks.prepareStartup ? preparedVideoCurrent() : initialVideoCurrent());
       const selectedImagery = listing.view?.activeImageryId || listing.records.filter(r => r.kind === "Imagery").at(-1)?.id;
       const selectedVideo = listing.view?.activeVideoId || listing.records.filter(r => r.kind === "Drone Video").at(-1)?.id;
-      for (const record of [...listing.records].sort((a, b) => priority(a.kind) - priority(b.kind))) {
-        if (record.kind === "Imagery" && record.id !== selectedImagery) continue;
-        if (record.kind === "Drone Video" && record.id !== selectedVideo) continue;
-        if (record.kind === "Drone Video" && !startupVideoCurrent()) continue;
-        await this.restore(record.id);
+      // Preserve dependency barriers: model-clamped CAD needs all model sources;
+      // shared imagery/video slots retain their original sequential activation.
+      // Two independent loaders overlap network/GPU waits without an unbounded burst.
+      for (const kind of ["3D Tiles", "Model", "CAD", "GIS", "Imagery", "Drone Video"] as const) {
+        const records = listing.records.filter(record => record.kind === kind
+          && (kind !== 'Imagery' || record.id === selectedImagery)
+          && (kind !== 'Drone Video' || record.id === selectedVideo));
+        let next = 0;
+        const concurrency = kind === '3D Tiles' || kind === 'Model' ? 2 : 1;
+        await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, async () => {
+          while (next < records.length) {
+            const record = records[next++];
+            if (kind === 'Drone Video' && !startupVideoCurrent()) continue;
+            await this.restore(record.id);
+          }
+        }));
       }
       if (listing.view) {
         const v = listing.view;
+        // Avoid requesting site-level photography detail while CAD is compiling.
+        // A user who navigated during restoration retains control of the camera.
         if (this.startupViewAllowed) {
           this.hooks.viewer.camera.cancelFlight();
           this.hooks.viewer.camera.setView({ destination: Cartesian3.fromArray(v.position), orientation: { direction: Cartesian3.fromArray(v.direction), up: Cartesian3.fromArray(v.up) } });

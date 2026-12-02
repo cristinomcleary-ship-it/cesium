@@ -215,6 +215,8 @@ export class ManagementWorkspace {
   }
 
   get isOpen(): boolean { return this.active; }
+  /** Reuse the constructor's first snapshot request instead of fetching twice. */
+  get ready(): Promise<void> { return this.ui.ready; }
   get isSceneOpen(): boolean { return this.active && this.mode === 'scene'; }
 
   /** A machine click selects its existing business resource and opens its persisted documents. */

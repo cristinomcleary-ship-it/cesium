@@ -90,6 +90,11 @@ export class ScenePresentation {
         const action = button.dataset.spAction as ScenePresentationAction;
         if (action === 'workbench') this.close();
         else this.options.onAction(action);
+      } else if (button.dataset.spCategory) {
+        this.search.value = button.dataset.spCategory;
+        this.renderObjects();
+        this.search.focus({ preventScroll: true });
+        this.search.closest('.sp-panel')?.scrollIntoView({ block: 'nearest' });
       } else if (button.dataset.spObject) {
         const item = this.snapshot.items.find(item => item.id === button.dataset.spObject);
         if (!item?.locate || item.visibilityAvailable === false || !(this.snapshot.overrides[item.id] ?? item.visible)) return;
@@ -185,7 +190,8 @@ export class ScenePresentation {
     this.node('[data-sp-entities]').innerHTML = [
       ['spatial', 'tiles', '空间数据', 'data'], ['safety', 'safety', '防护对象', 'safety'],
       ['markup', 'markup', '标绘对象', 'scene'], ['machinery', 'machinery', '机械设备', 'safety'],
-    ].map(([key, icon, label, action]) => `<button type="button" class="sp-entity" data-sp-action="${action}">${workbenchIcon(icon as Parameters<typeof workbenchIcon>[0])}<strong>${metric(summary.counts[key as keyof typeof summary.counts])}</strong><span>${label}</span></button>`).join('');
+    ].map(([key, icon, label, action]) => `<button type="button" class="sp-entity" data-sp-action="${action}">${workbenchIcon(icon as Parameters<typeof workbenchIcon>[0])}<strong>${metric(summary.counts[key as keyof typeof summary.counts])}</strong><span>${label}</span></button>`).join('')
+      + `<button type="button" class="sp-entity sp-pipelines" data-sp-category="地下管线" title="查看已保存地下管线并定位">${workbenchIcon('pipeline')}<strong>${metric(summary.counts.pipelines)}</strong><span>地下管线</span></button>`;
     this.node('[data-sp-status]').innerHTML = [
       ['已显示', summary.visible, palette[0]], ['已隐藏', summary.hidden, palette[1]], ['未布置', summary.unplaced, palette[4]],
     ].map(([label, count, color]) => `<div class="sp-status-ring" style="--sp-ring:conic-gradient(${color} 0 ${ready ? Number(count) / Math.max(1, summary.total) * 100 : 0}%,#153650 0)"><span><strong>${metric(count as number)}</strong><small>${label}</small></span></div>`).join('');
@@ -203,7 +209,9 @@ export class ScenePresentation {
       const placed = item.visibilityAvailable !== false;
       const visible = placed && (this.snapshot.overrides[item.id] ?? item.visible);
       const canLocate = visible && !!item.locate;
-      return `<button class="sp-object" type="button" data-sp-object="${safe(item.id)}" ${canLocate ? '' : 'disabled'} title="${safe(item.name)} · ${canLocate ? '定位对象' : !placed ? '尚未布置' : !visible ? '对象已隐藏，请到对象目录调整显示' : '请到对象目录查看'}"><i class="${visible ? 'is-visible' : ''}"></i><span><strong>${safe(item.name)}</strong><small>${safe(item.category)} · ${!placed ? '未布置' : visible ? '已显示' : '已隐藏'}</small></span><b>${canLocate ? '定位' : '—'}</b></button>`;
+      const unavailable = item.category === '地下管线' ? '显示未就绪' : '未布置';
+      const unavailableTitle = item.category === '地下管线' ? item.detail || unavailable : '尚未布置';
+      return `<button class="sp-object" type="button" data-sp-object="${safe(item.id)}" ${canLocate ? '' : 'disabled'} title="${safe(item.name)} · ${canLocate ? '定位对象' : !placed ? safe(unavailableTitle) : !visible ? '对象已隐藏，请到对象目录调整显示' : '请到对象目录查看'}"><i class="${visible ? 'is-visible' : ''}"></i><span><strong>${safe(item.name)}</strong><small>${safe(item.category)} · ${!placed ? unavailable : visible ? '已显示' : '已隐藏'}</small></span><b>${canLocate ? '定位' : '—'}</b></button>`;
     }).join('') : `<p class="sp-empty">${!this.snapshot.ready ? '正在读取对象…' : query ? '没有匹配的对象' : '暂无工程对象<br>导入资料或在工作台布置对象后显示'}</p>`;
     this.node('[data-sp-results]').textContent = this.snapshot.ready ? `共 ${number(filtered.length)} 项${filtered.length > shown.length ? ' · 此处显示前 60 项，更多请搜索或打开对象目录' : ' · 可定位对象点击查看'}` : '等待场景载入';
     if (focusedId) {

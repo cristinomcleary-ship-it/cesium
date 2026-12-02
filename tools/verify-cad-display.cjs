@@ -2,12 +2,13 @@
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
 const {existsSync}=require('node:fs'),{spawn}=require('node:child_process');
-const root=path.resolve(__dirname,'..'),port=5188,base=`http://127.0.0.1:${port}`;
-const out=path.join(root,'output','cad-display-regression'),errors=[],checks=[];
+const root=path.resolve(__dirname,'..'),port=5188,base=process.env.CAD_DISPLAY_BASE_URL||`http://127.0.0.1:${port}`;
+const out=process.env.CAD_DISPLAY_OUTPUT_DIR||path.join(root,'output','cad-display-regression'),errors=[],checks=[];
 let server,browser,log='';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
   await fs.mkdir(out,{recursive:true});
+  if(!process.env.CAD_DISPLAY_BASE_URL){
   server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(port),'--strictPort'],{
     cwd:root,env:{...process.env,CESIUM_DATA_DIR:path.join(root,'tmp',`cad-display-${Date.now()}`)},windowsHide:true,stdio:['ignore','pipe','pipe']});
   server.stdout.on('data',b=>log+=b);server.stderr.on('data',b=>log+=b);
@@ -15,6 +16,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     if(server.exitCode!==null)throw Error(log);
     try{if((await fetch(base+'/__library/records',{signal:AbortSignal.timeout(1000)})).ok)break;}catch{}
     if(i===119)throw Error('Vite startup timed out: '+log);await delay(250);
+  }
   }
   const executable=process.env.BROWSER_EXECUTABLE||['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Google/Chrome/Application/chrome.exe'].find(existsSync);
   browser=await chromium.launch({executablePath:executable,headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
