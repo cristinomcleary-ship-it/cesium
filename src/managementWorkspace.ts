@@ -23,6 +23,7 @@ import './managementWorkspace.css';
 import './managementField.css';
 
 export type WorkbenchMachineryOptions = {
+  workbenchOnly?: boolean;
   /** Preserve drafts owned by the shared engineering workbench before navigation. */
   canLeaveWorkbench?: () => boolean;
   /** Reveal a center in the existing workbench after its normal exit checks. */
@@ -97,6 +98,7 @@ export class ManagementWorkspace {
     this.viewer = safety.getManagementViewer();
     this.videoDiagnostics = new VideoDiagnostics({ read: () => safety.getManagementVideoDiagnostics(), quality: mode => safety.managementVideoQuality(mode), reset: () => safety.managementVideoPerformanceReset(), capture: () => safety.managementCaptureVideoTexture(), fps: value => safety.managementProjectionFps(value), preview: enabled => { if(enabled && (this.measurement || this.anchorPicking)) throw new Error("请先结束测量或资料取点，再开始融合试算"); if(!this.session?.permissions.includes("media") || !this.session.permissions.includes("models")) throw new Error("当前账户无模型融合试算权限"); safety.managementSetProjectionPreview(enabled); }, calibration: () => this.exitToWorkbench("videoar") });
     this.ui = new ManagementStudio(host, {
+      workbenchOnly: workbench.workbenchOnly,
       onViewMode: mode => this.changeMode(mode),
       onBeforeNavigate: () => this.guardNavigation(),
       onSelect: selection => this.select(selection),
@@ -106,7 +108,7 @@ export class ManagementWorkspace {
       // permissions together there. A null session still revokes access immediately.
       onSessionChange: session => { if (!session) this.sessionChanged(null); },
       onSnapshot: data => this.acceptSharedSnapshot(data),
-      onContextInvalidated: () => { this.data = undefined; this.machineryContextGeneration++; this.machineryStatus = '请通过“现场工作台”登录或核对当前项目权限。'; this.syncMachinery(); },
+      onContextInvalidated: () => { this.data = undefined; this.machineryContextGeneration++; this.machineryStatus = '请通过“账号与项目权限”登录或核对当前项目权限。'; this.syncMachinery(); },
       onExit: () => { this.exitToWorkbench(); },
       onOpenFunctionCenter: this.workbench.onOpenFunctionCenter ? id => this.openFunctionCenter(id) : undefined,
       getCameraSnapshot: () => this.cameraSnapshot(),
@@ -389,7 +391,7 @@ export class ManagementWorkspace {
     await this.refreshMachineryContext();
     if (this.disposed || this.active || !isCurrent()) return false;
     if (!this.getWorkbenchMachineryState().canView) {
-      this.message(this.machineryStatus || '请通过“现场工作台”登录或核对当前项目模型权限。', true); return false;
+      this.message(this.machineryStatus || '请通过“账号与项目权限”登录或核对当前项目模型权限。', true); return false;
     }
     this.machinery.setPresentation('workbench'); this.syncMachinery(); this.machinery.open();
     if (recordId) await this.machinery.selectResource(recordId);
@@ -413,11 +415,26 @@ export class ManagementWorkspace {
     return this.railSafety.ingestPositionSample(input);
   }
 
+  async openWorkbenchAccount(): Promise<boolean> {
+    if (this.disposed || !this.guardNavigation()) return false;
+    await this.refreshMachineryContext();
+    if (this.disposed || !this.guardNavigation()) return false;
+    return this.ui.openWorkbenchAccount();
+  }
+
+  async openWorkbenchSettings(): Promise<boolean> {
+    if (this.disposed || !this.guardNavigation()) return false;
+    await this.refreshMachineryContext();
+    if (this.disposed || !this.guardNavigation()) return false;
+    return this.ui.openWorkbenchSettings();
+  }
+
   private async openRailSafetyTasks(taskId: string): Promise<void> {
     if (!this.session || !this.data) { this.message('请先登录并读取当前项目。', true); return; }
     if (!this.data.collections.tasks.some(task => task.id === taskId)) { this.message('任务不可见，请刷新当前项目。', true); return; }
     const keepScene = this.isSceneOpen;
     if (!this.guardNavigation() || !this.railSafety.close()) return;
+    if (this.workbench.workbenchOnly) { this.ui.openWorkbenchRecord('tasks', taskId); return; }
     const projectId = this.data?.projectId, actorId = this.session.userId;
     if (!this.active) await this.open();
     if (this.disposed || !this.active || this.data?.projectId !== projectId || this.session?.userId !== actorId) return;
@@ -430,6 +447,7 @@ export class ManagementWorkspace {
     if (!this.session || !this.data?.collections.issues.some(issue => issue.id === issueId)) { this.message('处置单不可见，请刷新当前项目。', true); return; }
     const keepScene = this.isSceneOpen;
     if (!this.guardNavigation() || !this.railSafety.close()) return;
+    if (this.workbench.workbenchOnly) { this.ui.openWorkbenchRecord('issues', issueId); return; }
     const projectId = this.data.projectId, actorId = this.session.userId;
     if (!this.active) await this.open();
     if (this.disposed || !this.active || this.data?.projectId !== projectId || this.session?.userId !== actorId) return;
@@ -462,6 +480,7 @@ export class ManagementWorkspace {
   }
 
   async open(): Promise<void> {
+    if (this.workbench.workbenchOnly) return;
     if (this.active || this.workbench.canLeaveWorkbench?.() === false || !this.prepareWorkbenchNavigation()) return;
     this.workbench.onPanelChange?.(false); this.machinery.setPresentation('management'); this.railSafety.setPresentation('management');
     this.active = true; this.defaultScenePending = true; this.sceneHostReady = false; this.mode = 'management'; this.ui.setViewMode('management'); this.ui.setVisible(true); this.syncMachinery();
@@ -506,7 +525,7 @@ export class ManagementWorkspace {
     clearTimeout(this.sessionExpiryTimer);
     if (session?.expiresAt) this.sessionExpiryTimer = setTimeout(() => this.ui.invalidateAccess(), Math.max(0, Date.parse(session.expiresAt) - Date.now()));
     if (actorChanged) { this.selectedMachineryId = undefined; this.selectedFieldObject = undefined; this.defaultScenePending = true; if (this.data?.session.userId !== session?.userId) this.data = undefined; }
-    if (!session) { this.data = undefined; this.machineryStatus = '会话已失效，请通过“现场工作台”重新登录。'; }
+    if (!session) { this.data = undefined; this.machineryStatus = '会话已失效，请通过“账号与项目权限”重新登录。'; }
     this.syncMachinery();
     if (!this.active) return;
     if (actorChanged || !session) this.safety.clearManagementEvents();
@@ -743,6 +762,7 @@ export class ManagementWorkspace {
     return true;
   }
   private changeMode(mode: 'management'|'scene'): boolean {
+    if (this.workbench.workbenchOnly) return false;
     if (mode !== this.mode && !this.guardNavigation()) return false;
     if (mode === 'scene' && this.data?.projectId && this.data.projectId !== 'safety:project') { this.message('当前项目尚未关联独立模型资料库，请先完成项目模型配置。',true); return false; }
     if (mode === 'scene' && !this.session?.permissions.includes('models')) { this.message('当前账户未获模型访问权限，请在项目成员中配置。',true); return false; }

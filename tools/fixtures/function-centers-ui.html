@@ -35,7 +35,7 @@
         <button class="tab" data-tab="markup" data-label="标绘" data-menu-icon="✎">标绘</button>
         <button class="tab" data-tab="report" data-label="三维汇报" data-menu-icon="▣">三维汇报</button>
       </nav>
-      <button id="fixtureField" class="text-button safety-entry-button" type="button">现场工作台</button>
+      <button id="returnScenePresentation" class="text-button presentation-return-button" type="button">返回展示页</button>
       <button class="text-button" type="button" disabled title="本页不启动外部服务">AR V2</button>
       <div class="workspace-mode"><span class="workspace-pulse"></span><span>界面验证</span></div>
     </header>
@@ -78,6 +78,8 @@
   const tabIcons = { overview: 'overview', sandtable: 'sandtable', cad: 'cad', models: 'cube', 'temporary-works': 'construction', machinery: 'machinery', 'rail-safety': 'safety', tiles: 'tiles', gis: 'gis', videoar: 'video', markup: 'markup', report: 'report' };
   for (const tab of originalTabs) tab.insertAdjacentHTML('afterbegin', workbenchIcon(tabIcons[tab.dataset.tab]));
   $('.brand-mark').innerHTML = workbenchIcon('cube');
+  $('#returnScenePresentation').insertAdjacentHTML('afterbegin', workbenchIcon('display'));
+  $('#returnScenePresentation').addEventListener('click', () => status('展示入口可达；此 fixture 仅验证工作台按钮，真实展示页往返由 main 集成专项覆盖。'));
   let modelLoaded = true, machinePlaced = true, facilityPresent = true, empty = false;
   let latestOverrides = {};
   const scope = `fixture-function-centers-ui:${crypto.randomUUID()}`;
@@ -120,6 +122,20 @@
     },
     onError(error) { status(String(error)); },
   });
+  // Match the real workbench's persistent presentation/account entries without
+  // opening a backend or replacing the actual navigation component under test.
+  const presentationEntry=document.createElement('button');
+  presentationEntry.type='button';presentationEntry.id='openScenePresentation';
+  presentationEntry.className='function-center-action presentation-entry';
+  presentationEntry.innerHTML=workbenchIcon('display')+'<span>展示大屏</span>';
+  presentationEntry.addEventListener('click',()=>{if(canNavigate())status('展示入口可达；本页不创建真实场景。');});
+  $('.function-centers-search').after(presentationEntry);
+  const accountEntry=document.createElement('button');
+  accountEntry.type='button';accountEntry.id='openWorkbenchAccount';
+  accountEntry.className='function-center-action workbench-account-entry';
+  accountEntry.innerHTML=workbenchIcon('settings')+'<span>账号与项目权限</span>';
+  accountEntry.addEventListener('click',()=>{if(canNavigate())status('账号入口可达；真实权限链由 main 集成专项验证。');});
+  presentationEntry.after(accountEntry);
   const renderCards = () => {
     const host = $('#fixtureCards'); host.replaceChildren();
     const records = empty ? [] : [
@@ -154,7 +170,6 @@
   $('#fixtureReset').addEventListener('click', () => { modelLoaded = true; machinePlaced = true; facilityPresent = true; empty = false; sync(); setDock('display'); status('已恢复三条虚构对象；仅个人显示偏好继续保留。'); });
   $('#fixtureEmpty').addEventListener('click', () => { empty = true; sync(); setDock('display'); });
   $('#fixtureShowDirectory').addEventListener('click', () => { setDock('display'); directory.setSearch(''); centers.setActiveAction('display'); });
-  $('#fixtureField').addEventListener('click', () => status('此隔离页不启动现场工作台，只验证导航与目录组件。'));
   window.addEventListener('pagehide', () => { directory.dispose(); centers.dispose(); localStorage.removeItem(preferenceKey); }, { once: true });
   sync();
 </script>

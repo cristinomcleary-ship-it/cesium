@@ -138,7 +138,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="tab" data-tab="markup" data-label="标绘">${workbenchIcon('markup')}标绘</button>
         <button class="tab" data-tab="report" data-label="3维汇报">${workbenchIcon('report')}3维汇报</button>
       </nav>
-      <button id="openSafetyWorkspace" class="text-button safety-entry-button" type="button">${workbenchIcon('overview')}现场工作台</button>
+      <button id="returnScenePresentation" class="text-button presentation-return-button" type="button">${workbenchIcon('display')}返回展示页</button>
       <a href="/ar-v2.html" class="text-button" title="独立视觉定位与融合">AR V2</a>
       <div class="workspace-mode"><span class="workspace-pulse"></span><span>数字孪生工作台</span></div>
     </header>
@@ -2809,7 +2809,7 @@ let workbenchNavigationGeneration = 0;
 let requestedMachineryRecord: string | undefined;
 let requestedRailDisplayObject: {kind: string; id: string} | undefined;
 document.addEventListener('click', event => {
-  const target = (event.target as Element).closest<HTMLElement>('.tab,#openSafetyWorkspace,#openMarkupWorkspace,#openWorkbenchMachinery,[data-machinery-action="edit"]');
+  const target = (event.target as Element).closest<HTMLElement>('.tab,#openMarkupWorkspace,#openWorkbenchMachinery,[data-machinery-action="edit"]');
   if (!target || managementWorkspace?.isOpen) return;
   if (!canLeaveWorkbench(target.dataset.tab)) {
     requestedMachineryRecord = undefined; requestedRailDisplayObject = undefined;
@@ -3349,6 +3349,7 @@ onPageDispose(() => { cursorCoordinates.dispose(); removeCoordinateMoveStart(); 
 async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
     safetyWorkspaceLoading ??= import("./safetyWorkspace").then(({ SafetyWorkspace }) => {
       safetyWorkspace = new SafetyWorkspace({
+        workbenchOnly: true,
         viewer, host: $("#safetyWorkspaceHost"), ready: () => projectLibrary!.catalogueReady,
         getImports: () => imports.map(item => ({ ...item, visible: isImportDisplayed(item) })),
         getModelQualityStates, subscribeModelQuality,
@@ -3402,6 +3403,7 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
     const sceneWorkspace = await safetyWorkspaceLoading;
     managementWorkspaceLoading ??= import("./managementWorkspace").then(({ ManagementWorkspace }) => {
       managementWorkspace = new ManagementWorkspace(sceneWorkspace, $("#safetyWorkspaceHost"), {
+        workbenchOnly: true,
         canLeaveWorkbench: () => canLeaveWorkbench(),
         onOpenFunctionCenter: id => functionCenters?.openCenter(id),
         panelHost: $("#workbenchEditorHost"), onDisplayManager: () => setWorkbenchDock("display"),
@@ -3496,7 +3498,14 @@ function publishScenePresentation(): void {
 function openPresentationAction(action: ScenePresentationAction): void {
   if (action === 'home') { document.getElementById('homeView')?.click(); return; }
   scenePresentation?.close(false);
-  if (action === 'display') {
+  if (action === 'import') {
+    const active = document.querySelector<HTMLButtonElement>('.tab.active')?.dataset.tab;
+    const target = active && ['cad', 'models', 'tiles', 'gis'].includes(active) ? active : 'cad';
+    if (openExistingEditor(target)) {
+      functionCenters?.openCenter('data');
+      document.querySelector<HTMLInputElement>(`.panel[data-panel="${target}"] input[type="file"]`)?.focus();
+    }
+  } else if (action === 'display') {
     openCenterAction('display');
     document.querySelector<HTMLButtonElement>('[data-dock="display"]')?.focus();
   } else if (action !== 'workbench') {
@@ -3707,20 +3716,16 @@ function applyImportDisplay(layer: ImportRecord): void {
 }
 
 
-async function openSafetyWorkspace(): Promise<void> {
+async function openWorkbenchAccount(): Promise<void> {
   try {
     if (!canLeaveWorkbench()) return;
     const workspace = await ensureManagementWorkspace();
-    if (!workspace.prepareWorkbenchNavigation()) return;
-    videoModelOverlay?.setPanelActive(false);
-    if (new URLSearchParams(window.location.search).get('interface') === 'legacy') await safetyWorkspace!.open();
-    else await workspace.open();
-  } catch (error) { toast(`现场工作台打开失败：${error instanceof Error ? error.message : String(error)}`, true); }
+    await workspace.openWorkbenchAccount();
+  } catch (error) { toast(`账号与项目权限打开失败：${error instanceof Error ? error.message : String(error)}`, true); }
 }
 $('#openWorkbenchMachinery').addEventListener('click', () => document.querySelector<HTMLButtonElement>('.tab[data-tab="machinery"]')?.click());
 $('#reopenRailSafety').addEventListener('click', () => document.querySelector<HTMLButtonElement>('.tab[data-tab="rail-safety"]')?.click());
-$('#machineryAccountEntry').addEventListener('click', () => void openSafetyWorkspace());
-$("#openSafetyWorkspace").addEventListener("click", () => void openSafetyWorkspace());
+$('#machineryAccountEntry').addEventListener('click', () => void openWorkbenchAccount());
 // The display dock and business editors share one right-hand column; switching never closes a draft.
 const libraryDetails = document.querySelector<HTMLElement>('.saved-library')!;
 const libraryActions = document.createElement('div'); libraryActions.className = 'workbench-library-actions';
@@ -3790,7 +3795,15 @@ presentationEntry.type = 'button'; presentationEntry.id = 'openScenePresentation
 presentationEntry.className = 'function-center-action presentation-entry';
 presentationEntry.innerHTML = `${workbenchIcon('display')}<span>展示大屏</span>`;
 presentationEntry.addEventListener('click', () => { publishScenePresentation(); scenePresentation?.open(); });
+document.getElementById('returnScenePresentation')!.addEventListener('click', () => { publishScenePresentation(); scenePresentation?.open(); });
 document.querySelector('.function-centers-search')!.after(presentationEntry);
+const accountEntry = document.createElement('button');
+accountEntry.type = 'button'; accountEntry.id = 'openWorkbenchAccount';
+accountEntry.className = 'function-center-action workbench-account-entry';
+accountEntry.innerHTML = `${workbenchIcon('settings')}<span>账号与项目权限</span>`;
+accountEntry.addEventListener('click', () => void openWorkbenchAccount());
+presentationEntry.after(accountEntry);
+onPageDispose(() => accountEntry.remove());
 onPageDispose(() => { restorePresentationWorkbench = undefined; scenePresentation?.dispose(); scenePresentation = undefined; presentationEntry.remove(); });
 onPageDispose(() => functionCenters?.dispose());
 onPageDispose(() => { sceneDisplayReady = false; cancelAnimationFrame(sceneDisplayFrame); sceneDisplayFrame = 0; sceneDisplayPanel?.dispose(); });
@@ -3807,7 +3820,6 @@ void sceneLibraryStartup.then(() => {
   publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
-  if (["safety", "management"].includes(new URLSearchParams(window.location.search).get("screen") || "")) void openSafetyWorkspace();
 }).catch(error => {
   scenePresentationError = `场景资料读取失败：${error instanceof Error ? error.message : String(error)}`;
   publishScenePresentation();

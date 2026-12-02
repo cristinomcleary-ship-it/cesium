@@ -33,14 +33,23 @@ async function ready(id) {
 }
 async function fill(locator, value) { await locator.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' })); await locator.fill(String(value)); }
 async function capture(name) { const path = resolve(output, name + '.png'); await page.screenshot({ path, timeout: 30000 }); report.screenshots.push(path); }
+async function openWorkbenchTab(name) {
+  const navigation = page.locator('.function-centers');
+  if (!(await navigation.isVisible())) await page.locator('.function-centers-toggle').click();
+  const button = page.locator(`.tab[data-tab="${name}"]`);
+  const group = page.locator('details.function-center').filter({ has: button });
+  if (await group.count() && await group.getAttribute('open') === null) await group.locator(':scope > summary').click();
+  await button.click();
+}
 async function openEditor(id) {
-  await page.locator('.tab[data-tab="machinery"]').click(); await panel().waitFor({ state: 'visible' }); await ready();
+  await openWorkbenchTab('machinery'); await panel().waitFor({ state: 'visible' }); await ready();
   if (id) { await role('resource').selectOption(id); await ready(id); }
 }
 async function createDraft(code, kind, index = 0) {
   await action('create').click(); await ready();
   assert.equal(await role('manage-sensors').inputValue(), 'no');
   await fill(role('equipment-code'), code); await fill(role('equipment-name'), `${code} 验收机械`);
+  await role('construction-class').selectOption('C');
   await role('asset').selectOption(kind); await page.waitForFunction(kind => { const p=window.__managementWorkspace.machinery; return !p.loading && p.asset?.id === kind; }, kind);
   await fill(coord('longitude'), 116.391 + index * .0003); await fill(coord('latitude'), 39.907); await fill(coord('height'), 50); await fill(coord('heading'), index * 30);
   return page.evaluate(() => window.__managementWorkspace.machinery.selectedId);
@@ -70,8 +79,12 @@ async function postPose(id, values) {
 try {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const launchOptions = process.env.BROWSER_LAUNCH_OPTIONS ? (await import(pathToFileURL(resolve(process.env.BROWSER_LAUNCH_OPTIONS)).href)).default : { headless: true, executablePath: process.env.BROWSER_EXECUTABLE || undefined, args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] };
-  server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } }); await server.listen(); origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch(launchOptions); context = await browser.newContext({ viewport: { width: 1600, height: 1100 }, acceptDownloads: true, timezoneId: 'Asia/Shanghai' }); page = await context.newPage(); page.setDefaultTimeout(30000);
+  server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } }); await server.listen(); await server.watcher.close(); origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch(launchOptions); context = await browser.newContext({ viewport: { width: 1600, height: 1100 }, acceptDownloads: true, timezoneId: 'Asia/Shanghai' });
+  // Basemap imagery is not part of mechanical configuration acceptance; use the
+  // same synthetic map response as scene-display acceptance before disabling it.
+  await context.route('**/__basemap/**',route=>route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==','base64')}));
+  page = await context.newPage(); page.setDefaultTimeout(30000);
   page.on('response', response => { if(response.status()>=400) console.log('HTTP', response.status(), response.url()); });
   page.on('pageerror', e => report.pageErrors.push({ check: activeCheck?.id, message: e.message }));
   page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push({ check: activeCheck?.id, message: m.text().slice(0, 500) }); });
@@ -87,7 +100,7 @@ try {
     for (const [index, kind] of ['crane', 'pile', 'excavator'].entries()) {
       const count = (await activeResources()).length, code = 'TEST-' + kind.toUpperCase(); const id = await createDraft(code, kind, index);
       assert.equal((await activeResources()).length, count, 'Draft has no resource until save'); await save('machinery.create'); await displayed(id);
-      const saved = await record(id); assert.equal(saved.equipmentCode, code); assert.equal(saved.machinery.assetId, kind); assert.equal(saved.manageSensors, false); assert.equal(saved.revision, 1);
+      const saved = await record(id); assert.equal(saved.equipmentCode, code); assert.equal(saved.machinery.assetId, kind); assert.equal(saved.machinery.constructionClass, 'C'); assert.equal(saved.manageSensors, false); assert.equal(saved.revision, 1);
       assert.equal((await activeResources()).length, count + 1); machines.push({ id, code, kind });
     }
     await action('locate').click(); await page.waitForTimeout(1200); await capture('01-three-machine-kinds'); return { machines, records: (await activeResources()).length };
@@ -155,18 +168,34 @@ try {
     await page.evaluate(()=>window.__managementWorkspace.refreshMachineryContext()); assert(!(await activeResources()).some(r=>r.id===id));
     await capture('03-deleted-machinery-directory'); return { unplacedDeletionAvailable: true, removedFromActiveLedger: true };
   });
-  await check('management-resource-entry-uses-same-editor-and-deleted-rows-stay-absent', async () => {
-    await page.locator('#openSafetyWorkspace').click(); await page.waitForFunction(()=>window.__managementWorkspace.isOpen);
-    await page.evaluate(()=>window.__managementWorkspace.ui.changeModule('resources','equipment',true));
-    const workspace=page.locator('#mg-workspace'); await workspace.waitFor({state:'visible'});
-    assert(!(await workspace.innerText()).includes('吊机姿态过程验收')); assert(!(await workspace.innerText()).includes('待布置旧机械'));
-    const count=(await activeResources()).length; await workspace.locator('[data-mg-command="resource.create"]').first().click(); await panel().waitFor({state:'visible'}); await ready();
+  await check('workbench-resource-entry-uses-same-editor-and-deleted-rows-stay-absent', async () => {
+    await page.locator('[data-dock="display"]').click();
+    const directory=page.locator('.scene-display-panel'); await directory.waitFor({state:'visible'});
+    assert.equal(await directory.locator(`[data-display-id="machine:${machines[0].id}"]`).count(),0,'Deleted crane must be absent from directory rows');
+    assert.equal(await directory.locator('[data-display-id="machine:equipment:legacy-unplaced-fixture"]').count(),0,'Deleted legacy equipment must be absent from directory rows');
+    assert.equal(await page.locator('.management-studio:not(.workbench-account-panel)').count(),0,'The removed nested workspace must not be mounted');
+    assert.equal(await page.locator('#mg-header, #mg-workspace').count(),0);
+    await page.evaluate(()=>{window.__historyAcceptanceViewer=window.__managementWorkspace.viewer;window.__historyAcceptancePanel=window.__managementWorkspace.machinery;});
+    const count=(await activeResources()).length; await openEditor(); await action('create').click(); await ready();
     assert.equal(await role('equipment-code').inputValue(),''); assert.equal(await page.locator('.machinery-panel').count(),1);
-    await fill(role('equipment-code'),'MANAGEMENT-CANCEL'); await action('cancel').click(); await ready(); assert.equal((await activeResources()).length,count);
-    await action('close').click(); await page.evaluate(id=>{ const ui=window.__managementWorkspace.ui;ui.changeModule('resources','equipment',true);ui.showRecord('resources',id); },machines[1].id);
-    await page.locator('[data-mg-drawer] [data-mg-action="field-edit-machine"]').click(); await panel().waitFor({state:'visible'}); await ready(machines[1].id);
-    assert.equal(await page.locator('[data-mg-drawer]').innerText(),''); assert.equal(await role('equipment-code').inputValue(),machines[1].code);
-    await capture('04-unified-resource-editor'); return { oneSharedEditor:true, managementCreateDoesNotCreateEmptyLedger:true, detailsDrawerCleared:true, deletedResourcesNotListed:true };
+    await fill(role('equipment-code'),'WORKBENCH-CANCEL'); await action('cancel').click(); await ready(); assert.equal((await activeResources()).length,count);
+    await action('close').click(); await page.locator('[data-dock="display"]').click();
+    const beforeAccount=await activeResources();
+    await page.locator('#openWorkbenchAccount').click();
+    const accountDialog=page.locator('#workbenchAccountDialog');await accountDialog.waitFor({state:'visible'});
+    assert.equal(await page.locator('.management-studio:not(.workbench-account-panel)').count(),0);
+    assert.equal(await page.evaluate(()=>window.__historyAcceptanceViewer===window.__managementWorkspace.viewer && window.__historyAcceptancePanel===window.__managementWorkspace.machinery),true);
+    await accountDialog.locator('[data-workbench-account-close]').click();await accountDialog.waitFor({state:'hidden'});
+    assert.deepEqual(await activeResources(),beforeAccount,'Opening account permissions must preserve the saved machinery ledger');
+    const item=directory.locator(`[data-display-id="machine:${machines[1].id}"]`);
+    const category=directory.locator('details.sdp-category').filter({has:page.locator(`[data-display-id="machine:${machines[1].id}"]`)});
+    if(await category.count() && await category.getAttribute('open')===null)await category.locator(':scope > summary').click();
+    await item.locator('[data-action="item-edit"]').click(); await panel().waitFor({state:'visible'}); await ready(machines[1].id);
+    assert.equal(await role('equipment-code').inputValue(),machines[1].code);
+    assert.equal(await page.locator('.machinery-panel').count(),1); assert.equal(await page.locator('#cesiumContainer canvas').count(),1);
+    assert.equal(await page.evaluate(()=>window.__historyAcceptanceViewer===window.__managementWorkspace.viewer && window.__historyAcceptancePanel===window.__managementWorkspace.machinery),true);
+    assert.equal(await page.locator('[data-mg-drawer]:visible').count(),0);
+    await capture('04-unified-workbench-resource-editor'); return { oneSharedEditor:true, workbenchCreateDoesNotCreateEmptyLedger:true, nativeAccountRoundtripPreservesLedger:true, removedNestedWorkspaceAbsent:true, noStaleDetailsDrawer:true, deletedResourcesNotListed:true };
   });
   assert.deepEqual(report.pageErrors,[]); assert.deepEqual(report.consoleErrors,[]); report.result='passed';
 } catch(error) {

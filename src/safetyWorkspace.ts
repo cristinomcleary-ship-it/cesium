@@ -27,6 +27,7 @@ import { disposeOnPageLeave } from './pageDisposal';
 import "./safetyWorkspace.css";
 
 export type SafetyWorkspaceOptions = {
+  workbenchOnly?: boolean;
   viewer: Viewer; host: HTMLElement; ready: () => Promise<unknown>;
   getImports: () => readonly ImportRecord[];
   setLayerVisible: (id: string, visible: boolean) => void;
@@ -108,9 +109,10 @@ export class SafetyWorkspace {
   private readonly pageWasHidden = () => { if (this.active && document.hidden) this.pause(); };
 
   constructor(private readonly options: SafetyWorkspaceOptions) {
+    const workspaceHost = options.workbenchOnly ? document.createElement("div") : options.host;
     this.adapter = options.adapter ?? new LocalSafetyDataAdapter();
     this.eventRepository = options.eventAdapter ?? new SafetyEventRepository();
-    this.dashboard = new SafetyDashboard(options.host, {
+    this.dashboard = new SafetyDashboard(workspaceHost, {
       onSelect: selection => this.select(selection), onPatch: patch => this.patch(patch),
       onHome: () => this.spatial.requestClose(() => this.returnOverview()),
       onExit: () => { this.spatial.requestClose(() => this.close()); }, onEarth: () => { this.beforeManualNavigation(); this.store?.patch({ cruise: false }); this.effects.earth(); },
@@ -135,7 +137,7 @@ export class SafetyWorkspace {
       getStageRect: () => this.sceneStageRect(false),
       getOverviewStageRect: () => this.sceneStageRect(true)
     });
-    this.spatial = new SafetySpatialEditor({ viewer: options.viewer, host: options.host,
+    this.spatial = new SafetySpatialEditor({ viewer: options.viewer, host: workspaceHost,
       onSnapshot: snapshot => this.applySpatialSnapshot(snapshot),
       suspendOverlays: () => this.effects.suspendOverlaysForPicking(),
       onSelect: (id, options) => { this.select({ nodeId: `spatial:${id}`, fly: options?.fly ?? true }); },
@@ -150,7 +152,7 @@ export class SafetyWorkspace {
           ...(time === undefined ? {} : { mediaId: this.selectedMedia, mediaSeconds: seconds }) };
       },
     });
-    this.optimization = new SafetyModelOptimization({ host: options.host, getModels: () => this.modelRegistry,
+    this.optimization = new SafetyModelOptimization({ host: workspaceHost, getModels: () => this.modelRegistry,
       onVisibility: visible => {
         this.dashboard.setModelOptimizationVisible(visible);
         this.effects.setPickingEnabled(!visible);
@@ -171,7 +173,7 @@ export class SafetyWorkspace {
     });
     this.dashboard.setVisible(false);
     this.mediaDialog.className = "safety-media-dialog";
-    document.body.append(this.mediaDialog);
+    if (!options.workbenchOnly) document.body.append(this.mediaDialog);
     this.mediaDialog.addEventListener("click", event => { if (event.target === this.mediaDialog) this.mediaDialog.close(); }, { signal: this.events.signal });
     document.addEventListener("visibilitychange", this.pageWasHidden, { signal: this.events.signal });
     disposeOnPageLeave(() => this.dispose(), this.events.signal);
@@ -320,7 +322,7 @@ export class SafetyWorkspace {
   get isOpen(): boolean { return this.active; }
 
   async open(): Promise<void> {
-    if (this.disposed || this.active) return;
+    if (this.options.workbenchOnly || this.disposed || this.active) return;
     this.active = true;
     // Re-entry always starts at overview before any stale inspection state can bind.
     this.store?.patch({ page: "overview", playing: false });

@@ -4,7 +4,7 @@ import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentationEffects } from './scenePresentationEffects';
 import './scenePresentation.css';
 
-export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
+export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'import' | 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
 export type ScenePresentationSnapshot = {
   projectName: string;
   items: readonly SceneDisplayItem[];
@@ -61,10 +61,8 @@ export class ScenePresentation {
           ${panel('03', '功能导航', 'WORKSPACE', `<nav class="sp-shortcuts" aria-label="展示页快捷功能">${shortcuts.map(([action, icon, title, subtitle]) => `<button type="button" data-sp-action="${action}">${workbenchIcon(icon)}<span>${title}<small>${subtitle}</small></span></button>`).join('')}</nav>`)}
         </aside>
         <section class="sp-center" aria-label="当前三维场景">
-          <header class="sp-center-heading"><small>PROJECT / 当前项目</small><h2 data-sp-project></h2><p data-sp-state role="status"></p></header>
-          <div class="sp-kpis" data-sp-kpis aria-label="当前场景统计"></div>
           <div class="sp-scene-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <div class="sp-center-bottom"><div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div><nav class="sp-scene-actions" aria-label="三维场景操作"><button type="button" data-sp-action="home">${workbenchIcon('home')}初始视角</button><button type="button" data-sp-action="display">${workbenchIcon('display')}对象目录</button><button type="button" data-sp-action="data">${workbenchIcon('tiles')}导入资料</button></nav></div>
+          <div class="sp-center-bottom"><div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div><nav class="sp-scene-actions" aria-label="三维场景操作"><button type="button" data-sp-action="home">${workbenchIcon('home')}初始视角</button><button type="button" data-sp-action="display">${workbenchIcon('display')}对象目录</button><button type="button" data-sp-action="import">${workbenchIcon('tiles')}导入资料</button></nav></div>
         </section>
         <aside class="sp-column sp-right" aria-label="场景状态与对象">
           ${panel('04', '场景显示状态', 'VISIBILITY', '<div class="sp-status-rings" data-sp-status></div><p class="sp-status-caption">以当前场景与个人显示设置为准</p>')}
@@ -72,7 +70,7 @@ export class ScenePresentation {
           ${panel('06', '分类显示概览', 'CATEGORIES', '<div class="sp-visibility-list" data-sp-visibility></div><p class="sp-panel-note">青色为已显示对象 · 数值为显示 / 总数</p>')}
         </aside>
       </main>
-      <footer class="sp-footer"><span>CESIUM · 工程空间可视化</span><span data-sp-updated>正在读取场景</span></footer>`;
+      <footer class="sp-footer"><span data-sp-state role="status">正在读取场景资料…</span><span data-sp-updated>正在读取场景</span></footer>`;
     container.append(this.root);
     this.clock = this.node('[data-sp-clock]');
     this.objects = this.node('[data-sp-objects]');
@@ -169,13 +167,10 @@ export class ScenePresentation {
     const {items, overrides, ready, error} = this.snapshot;
     const summary = summarizeScenePresentation(items, overrides);
     const metric = (value: number) => ready ? number(value) : '—';
-    this.node('[data-sp-project]').textContent = this.snapshot.projectName || '当前工程';
-    this.node('[data-sp-state]').textContent = error || (ready ? (items.length ? '当前可访问的场景对象' : '尚未载入工程资料，可从“导入资料”开始') : '正在读取场景资料…');
+    this.root.setAttribute('aria-label', `工程数字孪生展示大屏 · ${this.snapshot.projectName || '当前工程'}`);
+    this.node('[data-sp-state]').textContent = error || (ready ? 'CESIUM · 工程空间可视化' : '正在读取场景资料…');
+    this.node('[data-sp-state]').title = error || '';
     this.node('[data-sp-state]').classList.toggle('is-error', !!error);
-    this.node('[data-sp-kpis]').innerHTML = [
-      ['场景对象', summary.total, '当前项目'], ['工程模型', summary.counts.models, 'BIM / 模型'],
-      ['施工机械', summary.counts.machinery, '资源台账'], ['临建设施', summary.counts.temporary, '规划对象'],
-    ].map(([label, value, note]) => `<article><span>${label}</span><strong>${metric(value as number)}</strong><small>${note}</small></article>`).join('');
     const categories = summary.categories;
     const chartCategories = categories.length > 5
       ? [...categories.slice(0, 5), {name:'其他分类', total:categories.slice(5).reduce((total, category) => total + category.total, 0)}]

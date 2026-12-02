@@ -1,0 +1,84 @@
+.workbench-account-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid #38859e;
+  border-radius: 3px 18px 3px 18px;
+  background: #091b2c;
+  color: #e8f6ff;
+  box-shadow: 0 24px 90px #0009, 0 0 24px #35bad418;
+  overflow: hidden;
+}
+.workbench-account-dialog::backdrop { background: #031321a6; }
+.management-studio.workbench-account-panel {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 50px);
+  min-height: 280px;
+  overflow: hidden;
+  background: #091b2c;
+  pointer-events: auto;
+}
+@scope (.workbench-account-panel) {
+  /* The legacy scene shell passes pointer events through to Cesium; this modal must own them. */
+  :scope.workbench-account-panel[data-view=scene] { pointer-events: auto; background: #091b2c; }
+  :scope {
+    --accent: #6dd7ea;
+    --accent-strong: #a2ebf6;
+    --accent-soft: #173e51;
+    --bg: #091b2c;
+    --surface: #0d2438;
+    --text: #e8f6ff;
+    --muted: #adc3d2;
+    --line: #35566c;
+    --focus: #81e4f4;
+  }
+  .workbench-account-toolbar {
+    pointer-events: auto;
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    background: linear-gradient(110deg, #10364c, #0a2032 80%);
+    color: #e8f6ff;
+    border-bottom: 1px solid #31566d;
+    flex-shrink: 0;
+  }
+  .workbench-account-toolbar > strong { font-size: 15px; }
+  .workbench-account-toolbar > strong::before { content: ''; display: inline-block; width: 5px; height: 14px; margin-right: 9px; background: #62d5eb; vertical-align: -2px; box-shadow: 0 0 10px #62d5eb55; }
+  .workbench-account-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+  .workbench-account-tools select { max-width: 200px; }
+  .workbench-account-tools button { min-height: 36px; }
+  input, select, textarea { background: #081b2a; color: #e8f6ff; border-color: #41677d; }
+  button { color: #d9eef8; background: #14354a; border-color: #3a6e83; }
+  button:disabled { color: #96aebe; background: #182d3d; opacity: .75; }
+  button:hover:not(:disabled) { background: #1b4a61; border-color: #65c9dd; }
+  button.primary { color: #e8faff; background: #14617b; border-color: #55b8d0; }
+  button.primary:hover:not(:disabled) { background: #1b7591; }
+  .source-note, .mg-form-banner { background: #143449; border-color: #3b657b; color: #c3dce9; }
+  .mg-form-error { color: #ffb7ab; }
+  [data-mg-drawer] { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .drawer { position: static; inset: auto; width: 100%; max-height: calc(100dvh - 124px); flex: 1; box-shadow: none; animation: none; }
+  .drawer-header { padding: 16px 22px; }
+  .drawer-header h2 { font-size: 18px; }
+  .drawer-body { flex: 1 1 auto; padding: 20px 22px; overflow: auto; }
+  .drawer-footer { position: static; min-height: 64px; }
+  .mg-drawer-close-warning { position: absolute; }
+  #mg-toast { position: absolute; top: 64px; max-width: calc(100% - 24px); white-space: normal; }
+  @media (max-width: 600px) {
+    .workbench-account-toolbar { padding: 12px; }
+    .workbench-account-tools { margin-left: 0; width: 100%; }
+    .workbench-account-tools select { width: 100%; max-width: none; }
+    .workbench-account-tools button { min-height: 44px; }
+    .drawer { max-height: calc(100dvh - 212px); }
+    .drawer-header, .drawer-body, .drawer-footer { padding: 16px; }
+    .form-two { grid-template-columns: 1fr; }
+  }
+}

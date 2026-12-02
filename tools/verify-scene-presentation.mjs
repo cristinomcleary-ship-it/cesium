@@ -12,7 +12,7 @@ import { join, resolve, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const base = (process.env.BASE_URL || 'http://127.0.0.1:5290').replace(/\/$/,'');
-const output = resolve(process.env.PRESENTATION_OUT || 'output/presentation-effects-20261202');
+const output = resolve(process.env.PRESENTATION_OUT || 'output/presentation-continuity-20261202');
 const report = {classification:'isolated-real-workbench-and-synthetic-presentation-component',base,startedAt:new Date().toISOString(),checks:[],screenshots:[],pageErrors:[],httpErrors:[],businessWrites:[],viewPreferenceWrites:[],startupWrites:[],limitations:['Software WebGL and empty isolated project; fixture records are synthetic. No real project or media acceptance.']};
 let browser, context, page, monitorWrites = false, phase = 'startup';
 async function playwright() {
@@ -30,10 +30,20 @@ async function reachable(locator,label,{scroll=true}={}){
   assert(state.inside&&state.hit,`${label} clipped or covered: ${JSON.stringify(state)}`);return state;
 }
 async function openEntry(){if(!await page.locator('.function-centers').isVisible())await page.locator('.function-centers-toggle').click();await page.locator('#openScenePresentation').click();await page.locator('.scene-presentation').waitFor({state:'visible'});await frames();}
+async function closeWorkbenchDrawer(){if(await page.locator('.function-centers-toggle').isVisible()&&await page.locator('.function-centers').isVisible())await page.locator('.function-centers-close').click();}
 async function openTab(id){if(await page.locator('.scene-presentation').isVisible())await page.locator('.sp-header [data-sp-action="workbench"]').click();if(!await page.locator('.function-centers').isVisible())await page.locator('.function-centers-toggle').click();const button=page.locator(`.tab[data-tab="${id}"]`),group=page.locator('.function-center').filter({has:button});if(await group.getAttribute('open')===null)await group.locator(':scope > summary').click();await button.click();await page.locator(`.panel.active[data-panel="${id}"]`).waitFor({state:'attached'});await frames();}
 async function cameraState(){return page.evaluate(()=>{const v=window.__managementWorkspace.viewer,c=v.camera,xyz=p=>[p.x,p.y,p.z];return{position:xyz(c.positionWC),direction:xyz(c.directionWC),up:xyz(c.upWC),inputs:v.scene.screenSpaceCameraController.enableInputs,sameViewer:v===window.__spProbe.viewer,sameCanvas:v.canvas===window.__spProbe.canvas};});}
 function sameCamera(a,b){for(const key of ['position','direction','up'])for(let i=0;i<3;i++)assert(Math.abs(a[key][i]-b[key][i])<1e-6,`${key} changed: ${JSON.stringify({a,b})}`);assert(b.sameViewer&&b.sameCanvas&&b.inputs,'Viewer/canvas or camera interaction changed');}
 async function setTop(){await page.locator('.scene-presentation').evaluate(el=>{el.scrollTop=0;});await frames();}
+async function assertNoCentralSummary(){
+ assert.equal(await page.locator('.sp-center-heading,.sp-kpis,[data-sp-project],[data-sp-kpis],.sp-center h1,.sp-center h2').count(),0,'The removed central project heading or four KPI cards returned');
+}
+async function assertSideStats(total,status,entities){
+ await assertNoCentralSummary();
+ assert.equal(await page.locator('.sp-donut-hole > strong').textContent(),String(total));
+ assert.deepEqual(await page.locator('[data-sp-status] strong').allTextContents(),status.map(String));
+ if(entities)assert.deepEqual(await page.locator('[data-sp-entities] strong').allTextContents(),entities.map(String));
+}
 async function effectsState(target=page){return target.evaluate(()=>({
  ...window.spFixture.presentation.effects.diagnostics,
  ...window.spFixture.animationProbe.snapshot(),
@@ -86,19 +96,19 @@ try{
  await frames();monitorWrites=true;
  await check('entry, empty scene and Escape preserve Viewer and camera',async()=>{
   const before=await cameraState();await openEntry();
-  assert.deepEqual(await page.locator('[data-sp-kpis] strong').allTextContents(),['0','0','0','0']);
-  assert.deepEqual(await page.locator('[data-sp-status] strong').allTextContents(),['0','0','0']);
-  assert((await page.locator('[data-sp-state]').textContent()).includes('尚未载入'));
+  await assertSideStats(0,[0,0,0],[0,0,0,0]);
+  assert(!(await page.locator('[data-sp-state]').textContent()).includes('正在读取'),'Ready empty scene retained a loading message');
   assert.equal(await page.locator('[data-sp-object]').count(),0);
   assert(await page.locator('[data-sp-action="workbench"]').evaluate(el=>el===document.activeElement));
   sameCamera(before,await cameraState());await page.keyboard.press('Escape');
   assert(await page.locator('.scene-presentation').isHidden());
   assert(await page.locator('#openScenePresentation').evaluate(el=>el===document.activeElement));
-  sameCamera(before,await cameraState());return{emptyTotals:[0,0,0,0],sameViewerAndCanvas:true,focusRestored:true};
+  sameCamera(before,await cameraState());return{emptySideTotal:0,centralHeadingAndKpisRemoved:true,sameViewerAndCanvas:true,focusRestored:true};
  });
- for(const size of [{width:1920,height:1080},{width:1440,height:900},{width:1366,height:768},{width:1024,height:768},{width:390,height:844},{width:667,height:375}]){
+ for(const size of [{width:3440,height:1440},{width:1920,height:1080},{width:1440,height:900},{width:1366,height:768},{width:1024,height:768},{width:390,height:844},{width:360,height:800},{width:667,height:375}]){
   const key=`${size.width}x${size.height}`;await page.setViewportSize(size);if(await page.locator('.scene-presentation').isHidden())await openEntry();await setTop();
   await check(key+' six-panel layout and accessible scene',async()=>{
+   await assertSideStats(0,[0,0,0],[0,0,0,0]);
    const state=await page.evaluate(()=>{const root=document.querySelector('.scene-presentation'),center=document.querySelector('.sp-center'),r=center.getBoundingClientRect(),frame=document.querySelector('.sp-scene-frame').getBoundingClientRect();const x=r.left+r.width/2,y=Math.max(0,Math.min(innerHeight-10,frame.top+Math.min(65,frame.height/2)));const hit=document.elementFromPoint(x,y);return{documentWidth:document.documentElement.scrollWidth,rootWidth:root.scrollWidth,viewport:innerWidth,panelCount:document.querySelectorAll('.sp-panel').length,center:r.toJSON(),sceneHit:hit?.tagName,sceneHitClass:String(hit?.className||''),canvasHit:hit===window.__managementWorkspace.viewer.canvas,point:{x,y}};});
    assert.equal(state.panelCount,6);assert(state.documentWidth<=size.width&&state.rootWidth<=size.width,'Horizontal overflow');assert(state.canvasHit,`Center gesture point is covered: ${JSON.stringify(state)}`);
    await reachable(page.locator('.sp-header [data-sp-action="workbench"]'),'Exit button');
@@ -128,11 +138,39 @@ try{
   await check(key+' native Cesium tools remain clickable',async()=>{
    await setTop();const states=[];
    for(const selector of ['.cesium-geocoder-searchButton','.cesium-sceneModePicker-button3D'])states.push(await reachable(page.locator(selector),'Native '+selector,{scroll:false}));
-   const collisions=await page.evaluate(()=>{const toolbar=document.querySelector('.cesium-viewer-toolbar').getBoundingClientRect();return [...document.querySelectorAll('.sp-kpis,.sp-center-heading,.sp-center-bottom,.sp-header,.sp-panel')].filter(e=>{const r=e.getBoundingClientRect();return Math.min(r.right,toolbar.right)-Math.max(r.left,toolbar.left)>1&&Math.min(r.bottom,toolbar.bottom)-Math.max(r.top,toolbar.top)>1;}).map(e=>({className:e.className,rect:e.getBoundingClientRect().toJSON()}));});
+   const collisions=await page.evaluate(()=>{const toolbar=document.querySelector('.cesium-viewer-toolbar').getBoundingClientRect();return [...document.querySelectorAll('.sp-center-bottom,.sp-header,.sp-panel')].filter(e=>{const r=e.getBoundingClientRect();return Math.min(r.right,toolbar.right)-Math.max(r.left,toolbar.left)>1&&Math.min(r.bottom,toolbar.bottom)-Math.max(r.top,toolbar.top)>1;}).map(e=>({className:e.className,rect:e.getBoundingClientRect().toJSON()}));});
    assert.deepEqual(collisions,[],'Native Cesium tools overlap presentation content');return states;
   });
  }
  await page.setViewportSize({width:1440,height:900});await setTop();
+ await check('import shortcut reaches the real HUD workbench and prominent return preserves the scene',async()=>{
+  const evidence=[];
+  for(const size of [{width:3440,height:1440},{width:1920,height:1080},{width:390,height:844},{width:360,height:800},{width:667,height:375}]){
+   await page.setViewportSize(size);await openTab('models');await openEntry();
+   const before=await cameraState();
+   await page.locator('.sp-scene-actions [data-sp-action="import"]').click();await frames();
+   assert(await page.locator('.scene-presentation').isHidden());assert(await page.locator('#workbenchEditorHost').isVisible());
+   assert(await page.locator('.panel.active[data-panel="models"]').isVisible(),'Import shortcut did not enter the existing engineering-model importer');
+   assert.equal(await page.locator('.panel.active #modelFile').count(),1,'The original model import input was replaced');
+   await closeWorkbenchDrawer();
+   await reachable(page.locator('#modelDropzone'),'Original engineering-model import dropzone');
+   const returnButton=page.locator('#returnScenePresentation');await reachable(returnButton,'Header return to presentation',{scroll:false});
+   assert((await returnButton.textContent()).includes('返回展示页'));
+   const hud=await page.evaluate(()=>{
+    const decorative=['#returnScenePresentation','.function-centers-heading','.active-tool-heading'].map(selector=>{
+     const node=document.querySelector(selector);if(!node)return{selector,exists:false};const style=getComputedStyle(node,'::before');return{selector,exists:true,clipPath:style.clipPath,pointerEvents:style.pointerEvents};
+    });
+    const viewer=window.__managementWorkspace.viewer,r=viewer.canvas.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height*.65);
+    return{decorative,documentWidth:document.documentElement.scrollWidth,viewport:innerWidth,canvasHit:hit===viewer.canvas,canvasRect:r.toJSON()};
+   });
+   assert(hud.decorative.every(layer=>layer.exists&&layer.clipPath.startsWith('polygon(')&&layer.pointerEvents==='none'),'Workbench HUD framing is missing or intercepts input');
+   assert(hud.documentWidth<=size.width,'Real workbench overflows horizontally');assert(hud.canvasHit,'Workbench HUD covers map interaction');
+   await shot(`import-workbench-${size.width}x${size.height}`);await returnButton.click();await page.locator('.scene-presentation').waitFor({state:'visible'});
+   sameCamera(before,await cameraState());await assertSideStats(0,[0,0,0],[0,0,0,0]);
+   evidence.push({size,...hud,sameViewerAndCanvas:true,originalImporter:true});
+  }
+  await page.setViewportSize({width:1440,height:900});await setTop();return evidence;
+ });
  await check('display to function center to existing directory and reopen',async()=>{
   const before=await cameraState();await page.locator('.sp-shortcuts [data-sp-action="scene"]').click();
   assert(await page.locator('.scene-presentation').isHidden());
@@ -202,6 +240,66 @@ try{
   }
   return evidence;
  });
+ await check('account and project permissions remain in an independent accessible dialog',async()=>{
+  const evidence=[];
+  for(const size of [{width:1440,height:900},{width:390,height:844}]){
+   await page.setViewportSize(size);await openTab('cad');
+   const before=await cameraState();
+   await page.evaluate(()=>{const ui=window.__managementWorkspace.ui,snapshot=ui.getSnapshot(),session=ui.getSession();window.__spAccountContext={projectId:snapshot?.projectId,userId:session?.userId,permissions:JSON.stringify([...(session?.permissions||[])].sort())};});
+   if(!await page.locator('.function-centers').isVisible())await page.locator('.function-centers-toggle').click();
+   const entry=page.locator('#openWorkbenchAccount');await reachable(entry,'Independent account and permission entry');await entry.click();
+   const dialog=page.locator('#workbenchAccountDialog');await dialog.waitFor({state:'visible'});
+   assert(await dialog.evaluate(el=>el instanceof HTMLDialogElement&&el.open&&el.matches(':modal')),'Account access is not an independent native modal dialog');
+   await reachable(dialog.locator('[data-workbench-account-close]'),'Close account and project dialog');
+   assert.equal(await page.locator('.management-studio:not(.workbench-account-panel),.safety-dashboard,#mg-header,#mg-nav,#mg-workspace,#mg-scene-workspace').count(),0,'Account access mounted a removed full-screen shell');
+   assert(await dialog.evaluate(el=>el.contains(document.activeElement)),'Account dialog did not receive keyboard focus');
+   await page.keyboard.press('Tab');assert(await dialog.evaluate(el=>el.contains(document.activeElement)),'Keyboard focus escaped the modal account dialog');
+   await shot(`workbench-account-dialog-${size.width}x${size.height}`);await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+   assert(await entry.evaluate(el=>el===document.activeElement),'Closing account dialog did not restore its entry focus');
+   const unchanged=await page.evaluate(()=>{const ui=window.__managementWorkspace.ui,snapshot=ui.getSnapshot(),session=ui.getSession(),before=window.__spAccountContext;delete window.__spAccountContext;return{project:snapshot?.projectId===before.projectId,user:session?.userId===before.userId,permissions:JSON.stringify([...(session?.permissions||[])].sort())===before.permissions,managementOpen:window.__managementWorkspace.isOpen,safetyOpen:window.__safetyWorkspace.isOpen};});
+   assert(unchanged.project&&unchanged.user&&unchanged.permissions&&!unchanged.managementOpen&&!unchanged.safetyOpen,'Read-only account access changed the permission context or opened a removed workspace');
+   sameCamera(before,await cameraState());await closeWorkbenchDrawer();evidence.push({size,...unchanged,sameViewerAndCanvas:true});
+  }
+  await page.setViewportSize({width:1440,height:900});return evidence;
+ });
+ await check('standalone field workspace entries and legacy deep links are unreachable',async()=>{
+  const inspect=()=>page.evaluate(()=>{
+   const visible=el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el);return r.width>0&&r.height>0&&style.visibility!=='hidden'&&style.display!=='none';};
+   return{
+    oldEntryCount:document.querySelectorAll('#openSafetyWorkspace,[data-center-action="field"],[data-center-action="management"]').length,
+    oldFullscreenRootCount:document.querySelectorAll('.management-studio:not(.workbench-account-panel),.safety-dashboard,#mg-header,#mg-nav,#mg-workspace,#mg-scene-workspace').length,
+    visibleEntries:[...document.querySelectorAll('button,a')].filter(el=>visible(el)&&(/现场工作台/.test(el.textContent||'')||/[?&]screen=(safety|management)(?:&|$)/.test(el.getAttribute('href')||''))).map(el=>({text:el.textContent?.trim(),href:el.getAttribute('href')})),
+    managementOpen:!!window.__managementWorkspace?.isOpen,safetyOpen:!!window.__safetyWorkspace?.isOpen,
+    standaloneClasses:[...document.body.classList].filter(name=>['management-studio-open','management-studio-scene','safety-workspace-open'].includes(name)),
+    sharedMachineryAvailable:typeof window.__managementWorkspace?.openWorkbenchMachinery==='function',
+    sharedRailAvailable:typeof window.__managementWorkspace?.openWorkbenchRailSafety==='function',
+    sharedProjectReady:!!window.__managementWorkspace?.ui?.getSnapshot()?.projectId,
+   };
+  });
+  const validate=state=>{
+   assert.equal(state.oldEntryCount,0,'Removed standalone entry remains in the DOM');assert.deepEqual(state.visibleEntries,[],'Standalone workspace remains accessible from a visible entry');
+   assert.equal(state.oldFullscreenRootCount,0,'Removed full-screen workspace DOM is still mounted');
+   assert(!state.managementOpen&&!state.safetyOpen,'A removed standalone workspace opened');assert.deepEqual(state.standaloneClasses,[]);
+   assert(state.sharedMachineryAvailable&&state.sharedRailAvailable&&state.sharedProjectReady,'Shared machinery, rail or project-permission context was removed');
+  };
+  const initial=await inspect();validate(initial);const beforeDirectOpen=await cameraState();
+  const directOpen=await page.evaluate(async()=>{
+   const outcomes=[];
+   for(const [name,workspace] of [['management',window.__managementWorkspace],['safety',window.__safetyWorkspace]]){
+    if(typeof workspace?.open!=='function')throw new Error(name+' shared workspace instance is unavailable');
+    try{await workspace.open();outcomes.push({name,resolved:true});}catch(error){outcomes.push({name,resolved:false,error:String(error)});}
+   }
+   return outcomes;
+  });
+  await frames();const afterDirectOpen=await inspect();validate(afterDirectOpen);sameCamera(beforeDirectOpen,await cameraState());
+  const routes=[];
+  for(const query of ['?screen=safety','?screen=management','?screen=safety&interface=legacy','?screen=management&interface=legacy']){
+   await page.goto(base+'/'+query,{waitUntil:'domcontentloaded'});await page.waitForFunction(()=>window.__managementWorkspace?.ui?.getSnapshot()?.projectId);await frames();
+   const state=await inspect();validate(state);assert(await page.locator('.app-header').isVisible());await reachable(page.locator('#returnScenePresentation'),'Normal workbench after removed deep link',{scroll:false});
+   routes.push({query,url:page.url(),...state});
+  }
+  await shot('workbench-removed-deep-link-fallback');return{initial,directOpen,afterDirectOpen,routes};
+ });
  await check('display deep link and read-only business boundary',async()=>{
   await page.goto(base+'/?screen=display',{waitUntil:'domcontentloaded'});await page.locator('.scene-presentation').waitFor({state:'visible'});
   assert.equal(await page.locator('.scene-presentation').count(),1);assert.deepEqual(report.businessWrites,[],'Presentation sent business mutations');
@@ -214,16 +312,16 @@ try{
    await page.locator('.scene-presentation').waitFor({state:'visible'});
    assert.equal(await page.evaluate(()=>spStartupFixture.returnedSettled),false,'Deep link waited for complete startup');
    await page.waitForFunction(()=>spStartupFixture.catalogueReady&&spStartupFixture.originalSettled);
-   await page.waitForFunction(()=>[...document.querySelectorAll('[data-sp-kpis] strong')].map(el=>el.textContent).join(',')==='0,0,0,0');
+   await page.waitForFunction(()=>document.querySelector('.sp-donut-hole > strong')?.textContent==='0');
    const held=await page.evaluate(()=>{const p=spStartupFixture;return{startCalls:p.startCalls,catalogueReady:p.catalogueReady,catalogueUnchanged:p.catalogueUnchanged(),originalSettled:p.originalSettled,returnedSettled:p.returnedSettled,released:p.released,recordCount:p.library.records.size,originalError:p.originalError,returnedError:p.returnedError,timeline:[...p.timeline]};});
    assert.deepEqual({...held,timeline:undefined},{startCalls:1,catalogueReady:true,catalogueUnchanged:true,originalSettled:true,returnedSettled:false,released:false,recordCount:0,originalError:null,returnedError:null,timeline:undefined});
-   assert.deepEqual(await page.locator('[data-sp-status] strong').allTextContents(),['0','0','0']);
-   assert((await page.locator('[data-sp-state]').textContent()).includes('尚未载入'),'Ready empty catalogue remained in loading state');
+   await assertSideStats(0,[0,0,0],[0,0,0,0]);
+   assert(!(await page.locator('[data-sp-state]').textContent()).includes('正在读取'),'Ready empty catalogue remained in loading state');
    await reachable(page.locator('.sp-header [data-sp-action="workbench"]'),'Return while startup is delayed');
    await shot('presentation-catalogue-ready-before-startup-complete');
    await page.evaluate(()=>spStartupFixture.release());
    await page.waitForFunction(()=>spStartupFixture.returnedSettled&&window.__managementWorkspace?.viewer);
-   assert(await page.locator('.scene-presentation').isVisible());assert.deepEqual(await page.locator('[data-sp-kpis] strong').allTextContents(),['0','0','0','0']);
+   assert(await page.locator('.scene-presentation').isVisible());await assertSideStats(0,[0,0,0],[0,0,0,0]);
    const resumed=await page.evaluate(()=>{const p=spStartupFixture;return{returnedSettled:p.returnedSettled,sameViewer:window.__managementWorkspace.viewer===p.viewer,sameCanvas:window.__managementWorkspace.viewer.canvas===p.canvas,timeline:[...p.timeline]};});
    assert(resumed.returnedSettled&&resumed.sameViewer&&resumed.sameCanvas);
    await page.locator('.sp-header [data-sp-action="workbench"]').click();await openEntry();assert.equal(await page.locator('.scene-presentation').count(),1);
@@ -233,8 +331,10 @@ try{
  monitorWrites=false;
  await page.goto(base+'/tools/fixtures/scene-presentation-ui.html',{waitUntil:'domcontentloaded'});await page.waitForFunction(()=>!!window.spFixture);await page.setViewportSize({width:1440,height:900});
  await check('synthetic snapshot distinguishes visible hidden and unplaced',async()=>{
-  await page.locator('#fixtureOpen').click();assert.deepEqual(await page.locator('[data-sp-kpis] strong').allTextContents(),['5','3','1','1']);assert.deepEqual(await page.locator('[data-sp-status] strong').allTextContents(),['3','1','1']);
-  assert.equal(await page.locator('[data-sp-project]').textContent(),'虚构隔离项目 <测试>');assert.equal(await page.locator('.scene-presentation img').count(),0,'Object text must not become markup');
+  await page.locator('#fixtureOpen').click();await assertSideStats(5,[3,1,1],[0,0,0,1]);
+  const categories=await page.locator('.sp-legend-row').evaluateAll(rows=>Object.fromEntries(rows.map(row=>[row.querySelector('span').textContent,row.querySelector('b').textContent])));
+  assert.deepEqual(categories,{'工程模型':'3','临建规划':'1','施工机械':'1'});
+  assert((await page.locator('[data-sp-object="escaped"]').textContent()).includes('<img src=x onerror=alert(1)>'));assert.equal(await page.locator('.scene-presentation img').count(),0,'Object text must not become markup');
   assert(await page.locator('[data-sp-object="model-hidden"]').isDisabled());assert(await page.locator('[data-sp-object="machine-unplaced"]').isDisabled());assert((await page.locator('[data-sp-object="machine-unplaced"]').textContent()).includes('未布置'));
   await page.locator('[data-sp-object="model-visible"]').click();assert(await page.evaluate(()=>spFixture.events.some(e=>e[0]==='locate'&&e[1]==='model-visible')));
   await shot('presentation-synthetic-data');return{total:5,visible:3,hidden:1,unplaced:1,escapedText:true};
@@ -257,8 +357,8 @@ try{
   await search.fill('missing-object');assert((await page.locator('[data-sp-objects]').textContent()).includes('没有匹配'));
   await search.fill('');await page.evaluate(()=>{spFixture.reset();spFixture.failLocate();});await page.locator('[data-sp-object="model-visible"]').click();await page.waitForFunction(()=>spFixture.events.some(e=>e[0]==='error'&&e[1].includes('虚构定位失败')));
   assert.equal(await page.locator('[data-sp-object="model-visible"]').getAttribute('aria-busy'),null);
-  await page.evaluate(()=>spFixture.update({ready:false}));assert.deepEqual(await page.locator('[data-sp-kpis] strong').allTextContents(),['—','—','—','—']);
-  await page.evaluate(()=>spFixture.update({ready:true,items:[],error:'隔离读取失败'}));assert.deepEqual(await page.locator('[data-sp-kpis] strong').allTextContents(),['0','0','0','0']);assert.equal(await page.locator('[data-sp-state]').textContent(),'隔离读取失败');return{updates:true,searchPreserved:true,errorSurfaced:true,noInventedLoadingCounts:true};
+  await page.evaluate(()=>spFixture.update({ready:false}));await assertSideStats('—',['—','—','—'],['—','—','—','—']);
+  await page.evaluate(()=>spFixture.update({ready:true,items:[],error:'隔离读取失败'}));await assertSideStats(0,[0,0,0],[0,0,0,0]);assert.equal(await page.locator('[data-sp-state]').textContent(),'隔离读取失败');return{updates:true,searchPreserved:true,errorSurfaced:true,noInventedLoadingCounts:true};
  });
  await check('particle animation paints within its frame budget and pause control remains local',async()=>{
   await page.evaluate(()=>spFixture.reset());await page.emulateMedia({reducedMotion:'no-preference'});await waitForEffects(true);

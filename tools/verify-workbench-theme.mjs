@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const base = (process.env.BASE_URL || 'http://127.0.0.1:5290').replace(/\/$/, '');
-const output = resolve(process.env.WORKBENCH_THEME_OUT || 'output/ui-refresh-20261202');
+const output = resolve(process.env.WORKBENCH_THEME_OUT || 'output/workbench-continuity-20261202');
 const report = {
   classification: 'isolated-real-navigation-and-directory-DOM-no-Cesium-rendering',
   startedAt: new Date().toISOString(), base,
@@ -23,9 +23,11 @@ const report = {
   checks: [], screenshots: [], pageErrors: [], failedRequests: [], businessRequests: [],
 };
 const sizes = [
+  { width: 3440, height: 1440 },
   { width: 1920, height: 1080 }, { width: 1366, height: 768 },
   { width: 1024, height: 768 }, { width: 768, height: 1024 },
   { width: 390, height: 844 }, { width: 844, height: 390 },
+  { width: 360, height: 800 },
 ];
 let browser, context, page;
 
@@ -136,6 +138,10 @@ async function runSize(size) {
     }
     await assertReachable(page.locator('[data-fixture-dock="display"]'), 'Scene display tab');
     await assertReachable(page.locator('[data-fixture-dock="editor"]'), 'Parameter editor tab');
+    await assertReachable(page.locator('#returnScenePresentation'), 'Prominent presentation return button');
+    await page.locator('#returnScenePresentation').click();
+    assert((await page.locator('#fixtureStatus').textContent()).includes('展示入口可达'));
+    assert.equal(await page.locator('#openSafetyWorkspace,#fixtureField,[data-center-action="field"],[data-center-action="management"]').count(),0,'Removed standalone field workspace entry is present');
     await screenshot('workbench-' + key);
     return layout;
   });

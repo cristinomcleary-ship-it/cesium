@@ -1,15 +1,15 @@
 /* Main scene workbench only. Business editors and full-screen workspaces retain their own themes. */
 .shell.workbench-right-dock {
-  --wb-bg: #080f1c;
-  --wb-surface: #0d1929;
-  --wb-raised: #132438;
-  --wb-field: #0a1423;
-  --wb-line: #293e56;
+  --wb-bg: #030d19;
+  --wb-surface: #071a2d;
+  --wb-raised: #10334e;
+  --wb-field: #041323;
+  --wb-line: #285476;
   --wb-text: #e7f0fa;
   --wb-muted: #a2b5cb;
   --wb-accent: #66def2;
   --wb-selected: #15384c;
-  --wb-radius: 8px;
+  --wb-radius: 3px;
   --wb-fast: 160ms ease;
   color: var(--wb-text);
   background: var(--wb-bg);
@@ -30,17 +30,17 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
   column-gap: 12px;
   padding-right: 20px;
   border-bottom: 1px solid var(--wb-line);
-  background: linear-gradient(100deg, #12243b, #0d192b 48%, #101d30);
+  background: repeating-linear-gradient(90deg, transparent 0 95px, #3896c308 96px 97px), linear-gradient(100deg, #0c304c, #041426 48%, #0a2742);
   box-shadow: 0 4px 18px #0003;
 }
 .workbench-right-dock > .app-header::after {
   content: "";
   position: absolute;
   bottom: -1px;
-  left: 20px;
-  width: 190px;
-  height: 1px;
-  background: linear-gradient(90deg, var(--wb-accent), transparent);
+  left: 0;
+  right: 0;
+  height: 16px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 16' preserveAspectRatio='none'%3E%3Cpath d='M0 15H275L292 3H594L610 15H990L1006 3H1308L1325 15H1600' fill='none' stroke='%23295f88' vector-effect='non-scaling-stroke'/%3E%3Cpath d='M0 15H160M294 3H408M1192 3H1306M1440 15H1600' fill='none' stroke='%235ed8ed' vector-effect='non-scaling-stroke'/%3E%3Cpath d='M710 10H735M742 10H752M848 10H858M865 10H890' stroke='%233981a7' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
   pointer-events: none;
 }
 .workbench-right-dock .brand { gap: 12px; padding: 0 22px; border: 0; }
@@ -49,7 +49,7 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
   width: 40px;
   height: 42px;
   border: 1px solid #3b8caa;
-  border-radius: 10px;
+  border-radius: 2px 11px 2px 11px;
   color: #8aecff;
   background: linear-gradient(140deg, #1d4d68, #102237);
   box-shadow: inset 0 0 18px #4ccfe512, 0 0 22px #3cc8e112;
@@ -79,7 +79,7 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
 .workbench-right-dock .workspace-pulse { width: 6px; height: 6px; box-shadow: none; background: var(--wb-accent); }
 
 /* Navigation: one selected rail, quiet groups, consistent readable labels. */
-.workbench-right-dock > .function-centers { background: var(--wb-surface); border-color: var(--wb-line); }
+.workbench-right-dock > .function-centers { background: repeating-linear-gradient(0deg, transparent 0 3px, #4383ae04 3px 4px), linear-gradient(150deg, #09233a, #041424 65%); border-color: var(--wb-line); }
 .workbench-right-dock .function-centers-heading { padding: 22px 18px 16px; font-size: 14px; letter-spacing: .08em; }
 .workbench-right-dock .function-centers-heading strong::before { content: ""; display: inline-block; width: 3px; height: 12px; margin-right: 9px; background: var(--wb-accent); border-radius: 2px; }
 .workbench-right-dock .function-centers-search { padding: 0 14px 18px; font-size: 12px; color: var(--wb-muted); }
@@ -101,7 +101,7 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
 .workbench-right-dock .function-centers-current { min-height: 46px; padding: 14px 16px; border-color: var(--wb-line); color: var(--wb-muted); background: var(--wb-field); font-size: 12px; }
 
 /* Unified right workspace. No changes to professional editor sizing or lifecycle. */
-.workbench-right-dock > .sidebar { background: var(--wb-surface); border-color: var(--wb-line); box-shadow: -4px 0 20px #0002; }
+.workbench-right-dock > .sidebar { background: repeating-linear-gradient(0deg, transparent 0 3px, #4383ae04 3px 4px), linear-gradient(200deg, #09233a, #041424 65%); border-color: var(--wb-line); box-shadow: -4px 0 20px #0002; }
 .workbench-right-dock .workbench-dock-tabs { padding: 14px 16px; gap: 8px; border-color: var(--wb-line); background: var(--wb-surface); }
 .workbench-right-dock .workbench-dock-tabs button { min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid transparent; border-radius: 6px; color: var(--wb-muted); background: var(--wb-field); font-size: 13px; }
 .workbench-right-dock .workbench-dock-tabs button[aria-pressed=true] { color: #a1efff; background: var(--wb-selected); border-color: #3e849c; box-shadow: inset 0 -2px var(--wb-accent); }
@@ -163,6 +163,176 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
 .workbench-right-dock :is(.app-header, .function-centers, .workbench-dock-tabs, .scene-display-panel, .topbar) :is(button, a, input, select, summary):focus-visible { outline: 2px solid #9cecff; outline-offset: -3px; }
 .workbench-right-dock :is(.app-header, .function-centers, .workbench-dock-tabs, .scene-display-panel, .topbar) button:active:enabled { filter: brightness(1.15); }
 
+/* HUD framing stays on decorative layers; no form, label or scroll region is clipped. */
+.workbench-right-dock .app-header > #returnScenePresentation {
+  position: relative;
+  isolation: isolate;
+  min-height: 40px;
+  padding-inline: 15px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  color: #d7f8ff;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.workbench-right-dock .app-header > #returnScenePresentation::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+  border-top: 1px solid #3d9bc4;
+  border-bottom: 2px solid #72def2;
+  background: linear-gradient(135deg, transparent 5px, #57c5e4 5px 6px, transparent 6px) top left / 14px 14px no-repeat, linear-gradient(180deg, #16496a, #0b304c);
+}
+.workbench-right-dock .app-header > #returnScenePresentation:hover { color: #fff; }
+.workbench-right-dock .app-header > #returnScenePresentation:hover::before { background-color: #195575; filter: brightness(1.2); }
+.workbench-right-dock :is(.function-centers-heading, .sdp-heading, .active-tool-heading) {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-bottom-color: #2a6488;
+}
+.workbench-right-dock :is(.function-centers-heading, .sdp-heading, .active-tool-heading)::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0 0;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(0 0,64% 0,calc(64% + 10px) 7px,100% 7px,100% calc(100% - 7px),77% calc(100% - 7px),calc(77% - 10px) 100%,0 100%);
+  background: linear-gradient(90deg, #0f4565bd, #0b2d4aa8 60%, #071e324d);
+  border-top: 1px solid #30749a;
+  border-bottom: 1px solid #3da1c9;
+}
+.workbench-right-dock :is(.function-centers-heading, .sdp-heading, .active-tool-heading)::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  bottom: 0;
+  width: 32px;
+  height: 2px;
+  background: #73dff2;
+  box-shadow: 38px 0 #316d91, 48px 0 #316d91;
+  pointer-events: none;
+}
+.workbench-right-dock .function-centers-heading { margin-bottom: 13px; padding-block: 18px 14px; }
+.workbench-right-dock .function-centers-heading strong::before { width: 5px; height: 5px; margin-bottom: 2px; border-radius: 0; transform: rotate(45deg); box-shadow: 0 0 8px #50d4f440; }
+.workbench-right-dock .function-centers details.function-center {
+  position: relative;
+  isolation: isolate;
+  overflow: visible;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+}
+.workbench-right-dock .function-centers details.function-center::before,
+.workbench-right-dock .function-centers details.function-center::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  clip-path: polygon(0 0,calc(100% - 11px) 0,100% 11px,100% 100%,11px 100%,0 calc(100% - 11px));
+}
+.workbench-right-dock .function-centers details.function-center::before { inset: -1px; z-index: -2; background: linear-gradient(120deg, #2b688c, #153a57 58%, #3d7693); }
+.workbench-right-dock .function-centers details.function-center::after { inset: 0; z-index: -1; background: linear-gradient(110deg, #0b243a, #06182b); }
+.workbench-right-dock .function-centers details.function-center.has-current::before { background: linear-gradient(120deg, #65d3e8, #276d95 58%, #3d95b3); }
+.workbench-right-dock .function-centers details.function-center.has-current::after { background: linear-gradient(110deg, #0d2b41, #061b2d); }
+.workbench-right-dock .function-centers :is(.tab, .function-center-action) { border-radius: 0 6px 0 6px; }
+.workbench-right-dock .function-centers > .workbench-account-entry { flex-shrink: 0; min-height: 40px; padding-inline: 18px; border-radius: 0; border-bottom: 1px solid #234b68; color: #b5d8e9; background: linear-gradient(90deg, #0a2d435c, transparent); }
+.workbench-right-dock .function-centers > .workbench-account-entry::before { display: none; }
+.workbench-right-dock .function-centers :is(.tab.active, .function-center-action.is-current) { background: linear-gradient(90deg, #15506b, #11374e 75%, #0b2b42); box-shadow: inset 0 -1px #53bdd63b; }
+.workbench-right-dock :is(.function-centers-groups, .panel-scroll, .sdp-scroll) { scrollbar-color: #347b9c #061526; scroll-padding-block: 12px; }
+.workbench-right-dock .workbench-dock-tabs { background: linear-gradient(180deg, #082138, #051729); }
+.workbench-right-dock .workbench-dock-tabs button { border-radius: 2px 9px 2px 9px; border-color: #1c4564; }
+.workbench-right-dock .workbench-dock-tabs button[aria-pressed=true] { border-color: #3a91b3; background: linear-gradient(180deg, #134362, #0d2c44); box-shadow: inset 0 -2px #6bdaf0, inset 0 1px #56b0d72b; }
+.workbench-right-dock .scene-display-panel { background: transparent; }
+.workbench-right-dock :is(.sdp-category, .sdp-group) { border-color: #285572; background: linear-gradient(110deg, #0a2136, #06192b); border-radius: 2px 12px 2px 2px; }
+.workbench-right-dock .sdp-category > summary { background: linear-gradient(100deg, #103551, #0b2339); border-radius: 2px 11px 0 0; }
+.workbench-right-dock .sdp-item { border-color: #1c3c55; }
+.workbench-right-dock .sdp-item:hover { background: #11344b55; }
+.workbench-right-dock .sdp-selection { border-color: #244f6f; background: #071c2c70; }
+.workbench-right-dock :is(.scene-display-panel, .workbench-parameters, .basemap-panel, .model-tools) button { border-radius: 3px; }
+.workbench-right-dock .workbench-parameters { color: var(--wb-text); background: transparent; }
+.workbench-right-dock .workbench-parameters :is(label, summary) { color: #b6cedf; font-size: 13px; line-height: 1.55; }
+.workbench-right-dock .workbench-parameters :is(.hint, .notice, .dropzone small) { color: #9fbcd0; font-size: 12px; line-height: 1.65; }
+.workbench-right-dock :is(.workbench-parameters, .basemap-panel, .model-tools) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea),
+.workbench-right-dock .scene-display-panel input:not([type="checkbox"]),
+.workbench-right-dock .function-centers-search input {
+  min-width: 0;
+  border-color: #32617e;
+  border-radius: 3px;
+  color: #e3f1fc;
+  background: linear-gradient(180deg, #031220, #081b2c);
+  box-shadow: inset 0 1px 4px #0002;
+  font-size: 13px;
+}
+.workbench-right-dock :is(.workbench-parameters, .basemap-panel, .model-tools) :is(input, select, textarea):focus-visible { outline: 2px solid #89e8fa; outline-offset: 2px; border-color: #5acde6; box-shadow: none; }
+.workbench-right-dock .workbench-parameters :is(button, summary, a):focus-visible { outline: 2px solid #89e8fa; outline-offset: -3px; }
+.workbench-right-dock .workbench-parameters details { border-color: #285572; border-radius: 3px; background: linear-gradient(110deg, #0b253b, #06182b); }
+.workbench-right-dock .workbench-parameters .dropzone { border-color: #3c7895; border-radius: 3px 12px 3px 3px; background: linear-gradient(135deg, #10344a, #071a2d); }
+.workbench-right-dock :is(.workbench-parameters, .basemap-panel) .primary { color: #e6fbff; border: 1px solid #56bddb; border-bottom: 2px solid #7ae0ee; background: linear-gradient(180deg, #155276, #0d3a59); font-weight: 600; box-shadow: none; }
+.workbench-right-dock :is(.workbench-parameters, .basemap-panel) .secondary { border-color: #307c9e; color: #9ee9f6; background: #0d2c43; }
+.workbench-right-dock :is(.basemap-panel, .model-tools) { border-color: #31789a; border-radius: 3px 15px 3px 3px; background: linear-gradient(135deg, #0b2c43f5, #041525f7); backdrop-filter: none; }
+.workbench-right-dock :is(.topbar > span, .topbar button, .map-controls label) { border-radius: 2px 8px 2px 2px; border-color: #347495; background: #061b2bf2; }
+
+/* Existing mechanical and railway editors: colors only, within their dock host. */
+#workbenchEditorHost .machinery-panel {
+  --mp-ink: #dceefa;
+  --mp-muted: #a2bed2;
+  --mp-border: #2b5976;
+  --mp-accent: #63d4e8;
+  color-scheme: dark;
+  background: #06182a;
+  border-color: #2b5976;
+}
+#workbenchEditorHost .rail-safety-panel {
+  --rs-bg: #06182a;
+  --rs-card: #0d2b42;
+  --rs-line: #2b5976;
+  --rs-text: #dceefa;
+  --rs-muted: #a2bed2;
+  --rs-accent: #63d4e8;
+  border-color: #2b5976;
+}
+#workbenchEditorHost :is(.mp-heading, .rs-heading) { background: linear-gradient(110deg, #10415f, #08243c 80%); border-color: #347b9c; }
+#workbenchEditorHost :is(.mp-footer, .rs-footer) { background: #081f33; border-color: #347392; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea) { color: #e3f2fc; background: #041322; border-color: #376d8b; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) select option { color: #e3f2fc; background: #09243a; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) input::placeholder,
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) textarea::placeholder { color: #92b0c8; opacity: 1; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) button { color: #d0e9f9; background: #0d3049; border-color: #377797; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) button:hover:enabled { color: #fff; background: #154862; border-color: #73d9ed; }
+#workbenchEditorHost :is(.machinery-panel, .rail-safety-panel) :is(input, select, textarea):focus-visible { outline-color: #8ce7f6; border-color: #79d6e9; }
+#workbenchEditorHost :is(.mp-mode, .mp-angle-card, .mp-machine-rotation, .mp-telemetry, .mp-capture, .mp-pose-history) { background: #0b293e; border-color: #2b617e; }
+#workbenchEditorHost :is(.mp-pose-history > summary, .mp-pose-export legend) { color: #dceefa; }
+#workbenchEditorHost .mp-pose-history-recent { color: #b6d2e2; }
+#workbenchEditorHost .mp-pose-history [data-role="pose-history-badge"] { color: #93e1c3; }
+#workbenchEditorHost .mp-pose-export { border-color: #2b617e; }
+#workbenchEditorHost .mp-mode p,
+#workbenchEditorHost :is(.mp-telemetry-value, .mp-telemetry-identity) { color: #a9cadc; }
+#workbenchEditorHost .mp-telemetry-field { background: #071e31; border-color: #2b5976; }
+#workbenchEditorHost .mp-telemetry > summary span { background: #143b50; color: #c5dfec; }
+#workbenchEditorHost .mp-telemetry[data-enabled=true] > summary span { background: #163e35; color: #93e1c3; }
+#workbenchEditorHost .mp-telemetry-value[data-freshness=fresh] { color: #93e1c3; }
+#workbenchEditorHost .mp-telemetry-value[data-freshness=stale] { color: #f2cb82; }
+#workbenchEditorHost .mp-status { background: #0c2a3e; color: #b6d2e2; }
+#workbenchEditorHost .mp-status.is-error { background: #3c202a; color: #ffc5b6; }
+#workbenchEditorHost :is(.mp-confirm, .mp-clearance-warning) { background: #352e1e; color: #f3d49b; border-color: #8f7745; }
+#workbenchEditorHost .machinery-panel input[aria-invalid=true] { background: #37202a; border-color: #d78375; }
+#workbenchEditorHost .machinery-panel[data-dirty=true] .mp-heading h2::after { background: #3a321d; color: #f5d28a; }
+#workbenchEditorHost .machinery-panel .mp-primary { background: #145676; color: #edfcff; border-color: #5ccce3; }
+#workbenchEditorHost .machinery-panel .mp-primary:hover:enabled { background: #1b6c8c; color: #fff; }
+#workbenchEditorHost .machinery-panel .mp-danger { color: #ffc2b4; border-color: #95605c; background: #3a2530; }
+#workbenchEditorHost .rail-safety-panel .rs-primary { background: #145676; color: #edfcff; border-color: #5ccce3; }
+#workbenchEditorHost .rail-safety-panel .rs-primary:hover:enabled { background: #1b6c8c; color: #fff; }
+#workbenchEditorHost .rail-safety-panel .rs-danger { color: #ffc2b4; border-color: #95605c; background: #3a2530; }
+#workbenchEditorHost :is(.machinery-panel .mp-danger, .rail-safety-panel .rs-danger):hover:enabled { color: #ffe4dc; background: #512b38; border-color: #dc9186; }
+#workbenchEditorHost .rail-safety-panel [data-action="choose-limits"] { color: #ffe3a6; border-color: #947648; background: #453e2c; }
+#workbenchEditorHost .rail-safety-panel :is(.rs-tabs, .rs-workspace-tabs, .rs-section-tabs, .rs-document-tabs) button.is-active { background: #16425c; color: #c3f5ff; border-color: #56b9d5; }
+#workbenchEditorHost :is(.mp-content, .rs-scroll) { scrollbar-color: #367a9a #051525; }
+
 @media (max-width: 1400px) {
   body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspace-open) .shell.workbench-right-dock.with-function-centers { --function-centers-width: 200px; --workbench-dock-width: 340px; }
   .workbench-right-dock .workspace-mode { display: none; }
@@ -187,6 +357,7 @@ body:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspa
   .workbench-right-dock .brand-mark { width: 34px; height: 36px; flex-basis: 34px; }
   .workbench-right-dock .brand-mark .workbench-icon { width: 24px; height: 24px; }
   .workbench-right-dock .app-header > .text-button { min-height: 38px; padding: 6px 8px; font-size: 12px; gap: 5px; }
+  .workbench-right-dock .app-header > #returnScenePresentation { min-height: 44px; padding-inline: 10px; font-size: 12px; letter-spacing: 0; }
   .workbench-right-dock > .function-centers { top: 60px; }
   .workbench-right-dock .topbar { inset: 8px 8px 32px; gap: 6px; }
   .workbench-right-dock .topbar > span { font-size: 11px; padding: 6px 10px; }

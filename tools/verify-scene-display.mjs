@@ -302,13 +302,23 @@ async function runCases() {
   if(accessOnly){await chooseSafety('limit',limitId);await railDisplay('representation','both');await railDisplay('wallHeight',8);crossGroupId=await createGroup('隔离权限复验组合',['machine:'+resourceId,`rail:limit:${limitId}`,'machine:'+machines[2].id]);}
   await check('management-access-revocation-cannot-be-overridden',async()=>{
     await dock('display');await sa('view-categories').click();assert.equal(await row(fixtureLayerId).count(),1);
-    await page.locator('#openSafetyWorkspace').click();await page.locator('[data-mg-action="account"]').filter({visible:true}).first().click();await page.locator('[data-mg-action="logout"]').click();
+    await page.locator('#openWorkbenchAccount').click();
+    const accountDialog=page.locator('#workbenchAccountDialog');await accountDialog.waitFor({state:'visible'});
+    assert.equal(await page.locator('.management-studio:not(.workbench-account-panel)').count(),0,'Account access must not mount the removed nested workspace');
+    assert.equal(await page.locator('#mg-header, #mg-workspace').count(),0);
+    await accountDialog.locator('[data-mg-action="logout"]').click();
     await page.waitForFunction(()=>!window.__managementWorkspace.session);assert.equal(await page.evaluate(()=>window.__displayAcceptanceTiles.show),false);
-    await login('display-no-models');await page.evaluate(()=>window.__managementWorkspace.refreshMachineryContext());
+    await accountDialog.locator('[data-mg-login-user]').fill('display-no-models');
+    await accountDialog.locator('[data-mg-login-password]').fill(accountPassword);
+    const authenticated=page.waitForResponse(response=>response.url().endsWith('/__management/session') && response.request().method()==='POST');
+    await accountDialog.locator('[data-mg-action="login"]').click();
+    const authenticatedResponse=await authenticated;assert.equal(authenticatedResponse.status(),200,await authenticatedResponse.text());
     await page.waitForFunction(()=>window.__managementWorkspace.session?.displayName==='隔离无模型权限查看者');
+    await accountDialog.locator('[data-workbench-account-close]').click();await accountDialog.waitFor({state:'hidden'});
     assert.equal(await row(fixtureLayerId).count(),0);await sa('show-all').evaluate(el=>el.click());assert.equal(await page.evaluate(()=>window.__displayAcceptanceTiles.show),false);
-    await login('display-owner');await page.evaluate(()=>window.__managementWorkspace.refreshMachineryContext());await page.waitForFunction(()=>window.__managementWorkspace.session?.displayName==='隔离显示验收管理员');const centerMenu=page.locator('details.mg-function-centers').filter({visible:true}).first();if(await centerMenu.getAttribute('open')===null)await centerMenu.locator(':scope > summary').click();await page.locator('[data-mg-action="exit"]').filter({visible:true}).first().click();await dock('display');await sa('view-categories').click();assert.equal(await row(fixtureLayerId).count(),1);assert.equal(await page.evaluate(()=>window.__displayAcceptanceTiles.show),true);
-    return{sameLoadedTileset:true,logoutHides:true,noModelsAccountCatalogAbsent:true,showAllCannotRevive:true,showAllDispatchedWhileWorkbenchInaccessible:true,ownerRestored:true};
+    await login('display-owner');await page.evaluate(()=>window.__managementWorkspace.refreshMachineryContext());await page.waitForFunction(()=>window.__managementWorkspace.session?.displayName==='隔离显示验收管理员');await dock('display');await sa('view-categories').click();assert.equal(await row(fixtureLayerId).count(),1);assert.equal(await page.evaluate(()=>window.__displayAcceptanceTiles.show),true);
+    assert.equal(await page.locator('.management-studio:not(.workbench-account-panel)').count(),0);
+    return{sameLoadedTileset:true,logoutHides:true,nativeAccountDialog:true,nativeLoginSubmitted:true,noModelsAccountCatalogAbsent:true,showAllCannotRevive:true,showAllDispatchedAfterAccessRevocation:true,ownerRestored:true,removedNestedWorkspaceAbsent:true};
   });
   await check('refresh-and-real-account-isolate-personal-preferences',async()=>{
     await dock('display');await sa('view-groups').click();await group(crossGroupId).locator('[data-action="group-hide"]').click();await sp().locator('[data-role="labels-visible"]').uncheck();await settled();const before=await prefs(),ownerId=(await snapshot()).session.userId;

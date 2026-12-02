@@ -28,7 +28,7 @@ body.scene-presentation-open:not(.sand-table-immersive):not(.management-studio-o
 body.scene-presentation-open .shell > :is(.app-header, .sidebar, .function-centers),
 body.scene-presentation-open .shell .topbar { display: none !important; }
 body.scene-presentation-open .shell .cesium-viewer-toolbar {
-  top: 355px;
+  top: 128px;
   right: calc(var(--sp-column) + var(--sp-gutter) + 36px);
 }
 body.scene-presentation-open .shell .cesium-viewer-bottom { z-index: 43; }
@@ -45,7 +45,7 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   color-scheme: dark;
   /* Leave the original Cesium attribution at bottom left completely unshaded. */
   background-image:
-    linear-gradient(180deg, #03101ff5 0, #03101f6b 145px, transparent 320px),
+    linear-gradient(180deg, #03101ff5 0, #03101f6b 98px, transparent 220px),
     linear-gradient(90deg, #03101fc7 0, transparent 32%, transparent 68%, #03101fc7 100%),
     linear-gradient(90deg, transparent 0, transparent 250px, #03101fd9 250px);
   background-size: 100% calc(100% - 30px), 100% calc(100% - 30px), 100% 30px;
@@ -304,7 +304,7 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .sp-kpis span { color: #a3c5de; font-size: 12px; text-align: center; }
 .sp-kpis strong { color: #a8efff; font: 500 clamp(27px, 2.5vw, 43px)/1 Consolas, monospace; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px #18a2d047; }
 .sp-kpis small { color: #95b9d3; font-size: 11px; }
-.sp-scene-frame { position: absolute; inset: 220px -7px 85px; border: 1px solid #36b8ec35; clip-path: polygon(0 22px,14px 0,calc(100% - 14px) 0,100% 22px,100% calc(100% - 22px),calc(100% - 14px) 100%,14px 100%,0 calc(100% - 22px)); pointer-events: none; }
+.sp-scene-frame { position: absolute; inset: 40px -7px 85px; border: 1px solid #36b8ec35; clip-path: polygon(0 22px,14px 0,calc(100% - 14px) 0,100% 22px,100% calc(100% - 22px),calc(100% - 14px) 100%,14px 100%,0 calc(100% - 22px)); pointer-events: none; }
 .sp-scene-frame::before, .sp-scene-frame::after { content: ""; position: absolute; top: 12%; bottom: 12%; width: 7px; border-top: 1px solid #50c1ec; border-bottom: 1px solid #50c1ec; opacity: .7; }
 .sp-scene-frame::before { left: 0; border-left: 2px solid #3687b6; }
 .sp-scene-frame::after { right: 0; border-right: 2px solid #3687b6; }
@@ -355,6 +355,8 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .scene-presentation .sp-scene-actions button:first-child::before { border-bottom-color: #86e5f3; }
 .sp-footer { position: absolute; left: 250px; right: 25px; bottom: 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; height: auto; min-height: 26px; padding: 0; border: 0; color: #a0bfd7; font-size: 11px; background: transparent; }
 .sp-footer > span:last-child { margin-left: auto; color: #83b8d4; }
+.sp-footer [data-sp-state] { color: #accfdf; overflow-wrap: anywhere; }
+.sp-footer [data-sp-state].is-error { color: #f5cc83; }
 
 @media (min-width: 1800px) {
   body.scene-presentation-open { --sp-gutter: 30px; }
@@ -367,7 +369,7 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-composition { gap: 25px; padding: 26px; }
   .sp-entity-grid, .sp-shortcuts, .sp-visibility-list { padding: 20px; }
   .sp-object-list { padding-inline: 18px; }
-  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 370px; }
+  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 140px; }
 }
 @media (max-width: 1250px) {
   body.scene-presentation-open { --sp-column: 260px; --sp-gutter: 16px; }
@@ -427,13 +429,13 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-center-heading { padding-bottom: 12px; }
   .sp-center-heading h2 { font-size: 17px; }
   .sp-center-heading p { font-size: 11px; }
-  .sp-scene-frame { top: 260px; bottom: 130px; }
+  .sp-scene-frame { top: 26px; bottom: 130px; }
   .sp-center-bottom { gap: 10px; }
   .sp-scene-caption { flex-direction: column; gap: 2px; padding-inline: 8px; text-align: center; }
   .sp-scene-caption .sp-motion-toggle { margin-top: 2px; min-height: 30px; padding-block: 4px; }
   .sp-scene-actions { display: grid; grid-template-columns: 1fr; width: min(100%, 180px); }
   .sp-scene-actions button { min-height: 34px; padding-block: 6px; }
-  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 350px; right: calc(var(--sp-column) + 25px); }
+  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 116px; right: calc(var(--sp-column) + 25px); }
 }
 @media (min-width: 761px) and (max-height: 820px) {
   .sp-shortcuts { gap: 6px; padding: 8px; }
@@ -455,17 +457,17 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-kpis article { padding-block: 9px; }
   .sp-kpis small { display: none; }
   .sp-center-bottom { gap: 9px; }
-  .sp-scene-frame { top: 185px; bottom: 83px; }
+  .sp-scene-frame { top: 30px; bottom: 83px; }
   .sp-visibility-list { gap: 9px; padding-block: 12px; }
   .sp-search { padding-block: 8px; }
-  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 310px; }
+  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 116px; }
 }
 
 /* On small screens the real canvas stays in the first section; the panels scroll below it. */
 @media (max-width: 760px) {
   body.scene-presentation-open { --sp-gutter: 12px; --sp-mobile-scene-height: 410px; }
   body.scene-presentation-open:not(.sand-table-immersive):not(.management-studio-open):not(.safety-workspace-open) .shell.workbench-right-dock > .viewport { position: absolute; inset: 82px 0 auto; height: var(--sp-mobile-scene-height); }
-  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 200px; right: 14px; }
+  body.scene-presentation-open .shell .cesium-viewer-toolbar { top: 16px; right: 14px; }
   .scene-presentation { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #276086 #041426; background: linear-gradient(180deg, #03101f9c, transparent 230px, transparent 450px, #03101f 500px); }
   .scene-presentation::before { display: none; }
   .sp-header { position: sticky; top: 0; z-index: 3; inset-inline: auto; min-height: 82px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 0 12px; border-bottom: 1px solid #2b6e95; background: #06172bf5; }
@@ -488,7 +490,7 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-kpis span { font-size: 11px; }
   .sp-kpis strong { font-size: 28px; }
   .sp-kpis small { display: none; }
-  .sp-scene-frame { inset: 130px 0 100px; }
+  .sp-scene-frame { inset: 14px 0 100px; }
   .sp-center-bottom { padding-bottom: 37px; gap: 7px; }
   .sp-center-bottom::before { bottom: 27px; inset-inline: 0; height: 42px; opacity: .6; }
   .sp-scene-caption { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 3px 8px; font-size: 11px; }
