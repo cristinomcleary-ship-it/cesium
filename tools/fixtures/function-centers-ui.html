@@ -61,6 +61,8 @@
 <script type="module">
   import '/src/style.css';
   import '/src/functionCenters.css';
+  import '/src/workbenchTheme.css';
+  import { workbenchIcon } from '/src/workbenchIcons.ts';
   import { FUNCTION_CENTERS, installFunctionCenters } from '/src/functionCenters.ts';
   import { SceneDisplayPanel } from '/src/sceneDisplayPanel.ts';
 
@@ -73,6 +75,9 @@
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
   } catch (error) { $('#fixtureWebGL').textContent = `当前浏览器 WebGL2：检查失败（${error instanceof Error ? error.message : String(error)}）。此页仅验证普通界面。`; }
   const originalTabs = [...document.querySelectorAll('.tab')];
+  const tabIcons = { overview: 'overview', sandtable: 'sandtable', cad: 'cad', models: 'cube', 'temporary-works': 'construction', machinery: 'machinery', 'rail-safety': 'safety', tiles: 'tiles', gis: 'gis', videoar: 'video', markup: 'markup', report: 'report' };
+  for (const tab of originalTabs) tab.insertAdjacentHTML('afterbegin', workbenchIcon(tabIcons[tab.dataset.tab]));
+  $('.brand-mark').innerHTML = workbenchIcon('cube');
   let modelLoaded = true, machinePlaced = true, facilityPresent = true, empty = false;
   let latestOverrides = {};
   const scope = `fixture-function-centers-ui:${crypto.randomUUID()}`;

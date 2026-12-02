@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>展示大屏隔离组件验证</title>
+  <style>body.scene-presentation-open > :is(#fixtureOpen,#fixtureNote) { visibility:hidden; }</style>
+</head>
+<body style="margin:0;background:#03101f;color:#e3f3ff;font:14px system-ui">
+  <button id="fixtureOpen" type="button">打开虚构展示</button>
+  <p id="fixtureNote">仅使用内存中的虚构项目与对象，无业务后台、真实模型或 Cesium Viewer。</p>
+  <div id="fixturePresentation"></div>
+  <script type="module">
+    import { ScenePresentation } from '/src/scenePresentation.ts';
+    const events = [], intervals = new Set();
+    const realSet = window.setInterval.bind(window), realClear = window.clearInterval.bind(window);
+    window.setInterval = (...args) => { const id = realSet(...args); intervals.add(id); return id; };
+    window.clearInterval = id => { intervals.delete(id); realClear(id); };
+
+    // Instrument this isolated component before construction. Cesium is absent,
+    // so its render loop cannot be mistaken for the presentation particle loop.
+    const pendingFrames = new Set(), externalListeners = [];
+    const animation = { requested:0, fired:0, cancelled:0, clears:0, draws:0 };
+    const realFrame = window.requestAnimationFrame.bind(window);
+    const realCancelFrame = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => {
+      animation.requested++;
+      const id = realFrame(time => { pendingFrames.delete(id); animation.fired++; callback(time); });
+      pendingFrames.add(id); return id;
+    };
+    window.cancelAnimationFrame = id => { pendingFrames.delete(id); animation.cancelled++; realCancelFrame(id); };
+    for (const name of ['clearRect','fill','stroke','fillRect']) {
+      const original = CanvasRenderingContext2D.prototype[name];
+      CanvasRenderingContext2D.prototype[name] = function(...args) {
+        if (this.canvas.closest('.scene-presentation')) animation[name==='clearRect'?'clears':'draws']++;
+        return original.apply(this,args);
+      };
+    }
+    const addListener = EventTarget.prototype.addEventListener;
+    const removeListener = EventTarget.prototype.removeEventListener;
+    const capture = options => typeof options==='boolean' ? options : !!options?.capture;
+    EventTarget.prototype.addEventListener = function(type, listener, options) {
+      if ((this===window || this===document || this instanceof MediaQueryList) && !externalListeners.some(item=>item.target===this&&item.type===type&&item.listener===listener&&item.capture===capture(options))) {
+        externalListeners.push({target:this,type,listener,capture:capture(options)});
+      }
+      return addListener.call(this,type,listener,options);
+    };
+    EventTarget.prototype.removeEventListener = function(type, listener, options) {
+      const index=externalListeners.findIndex(item=>item.target===this&&item.type===type&&item.listener===listener&&item.capture===capture(options));
+      if(index>=0)externalListeners.splice(index,1);
+      return removeListener.call(this,type,listener,options);
+    };
+    const originalHidden = Object.getOwnPropertyDescriptor(document,'hidden');
+    const originalVisibility = Object.getOwnPropertyDescriptor(document,'visibilityState');
+    const restoreProperty = (name, descriptor) => descriptor ? Object.defineProperty(document,name,descriptor) : delete document[name];
+    const animationProbe = {
+      snapshot:()=>({...animation,pendingFrames:pendingFrames.size,externalListeners:externalListeners.map(({target,type})=>({target:target===window?'window':target===document?'document':'media-query',type}))}),
+      setDocumentHidden:hidden=> {
+        if(hidden===null){restoreProperty('hidden',originalHidden);restoreProperty('visibilityState',originalVisibility);}
+        else {Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'});}
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+    };
+    let allowed = true;
+    const locate = id => () => events.push(['locate', id]);
+    const items = [
+      { id:'model-visible', name:'虚构模型 A', category:'工程模型', visible:true, locate:locate('model-visible') },
+      { id:'model-hidden', name:'虚构模型 B', category:'工程模型', visible:true, locate:locate('model-hidden') },
+      { id:'machine-unplaced', name:'虚构未布置机械', category:'施工机械', visible:true, visibilityAvailable:false, locate:locate('machine-unplaced') },
+      { id:'facility', name:'虚构驻地', category:'临建规划', visible:true },
+      { id:'escaped', name:'虚构 <img src=x onerror=alert(1)>', category:'工程模型', visible:true, locate:locate('escaped') },
+    ];
+    let snapshot = { projectName:'虚构隔离项目 <测试>', ready:true, items, overrides:{'model-hidden':false,'machine-unplaced':true} };
+    const presentation = new ScenePresentation(document.querySelector('#fixturePresentation'), {
+      beforeOpen:()=>allowed,
+      onAction:action=>events.push(['action',action]),
+      onOpenChange:open=>events.push(['open',open]),
+      onError:message=>events.push(['error',message]),
+    });
+    presentation.setSnapshot(snapshot);
+    document.querySelector('#fixtureOpen').addEventListener('click',()=>presentation.open());
+    window.spFixture = {
+      presentation, events, intervals, animationProbe,
+      setAllowed:value=>{allowed=value;},
+      update:patch=>{snapshot={...snapshot,...patch};presentation.setSnapshot(snapshot);},
+      reset:()=>{snapshot={projectName:'虚构隔离项目 <测试>',ready:true,items,overrides:{'model-hidden':false,'machine-unplaced':true}};presentation.setSnapshot(snapshot);},
+      failLocate:()=>{snapshot={...snapshot,items:items.map(item=>item.id==='model-visible'?{...item,locate:()=>Promise.reject(new Error('虚构定位失败'))}:item)};presentation.setSnapshot(snapshot);},
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>展示大屏延迟启动集成验证</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { SceneLibrary } from '/src/sceneLibrary.ts';
+
+    // Run the real library startup and preserve its real catalogueReady promise.
+    // Only its completion signal returned to main is held behind a test gate.
+    // This fixture must use the isolated candidate's empty data root.
+    const originalStart = SceneLibrary.prototype.start;
+    let releaseGate;
+    const gate = new Promise(resolve => { releaseGate = resolve; });
+    const probe = window.spStartupFixture = {
+      startCalls:0, catalogueReady:false, originalSettled:false,
+      returnedSettled:false, released:false, mainImported:false,
+      originalError:null, returnedError:null, timeline:[],
+      release:()=>{if(!probe.released){probe.released=true;probe.timeline.push('gate-released');releaseGate();}},
+    };
+    SceneLibrary.prototype.start = function(...args) {
+      probe.startCalls++;
+      const original = originalStart.apply(this,args);
+      const catalogue = this.catalogueReady;
+      probe.viewer = this.hooks.viewer;
+      probe.canvas = probe.viewer.canvas;
+      probe.library = this;
+      probe.catalogueUnchanged = () => this.catalogueReady===catalogue;
+      void catalogue.then(()=>{probe.catalogueReady=true;probe.timeline.push('catalogue-ready');});
+      const completed = Promise.resolve(original).then(value=>{
+        probe.originalSettled=true;probe.timeline.push('original-startup-settled');return value;
+      },error=>{
+        probe.originalSettled=true;probe.originalError=String(error);throw error;
+      });
+      const held = completed.then(async value=>{await gate;return value;});
+      void held.then(()=>{probe.returnedSettled=true;probe.timeline.push('returned-startup-settled');},error=>{
+        probe.returnedSettled=true;probe.returnedError=String(error);
+      });
+      return held;
+    };
+    try {
+      await import('/src/main.ts');
+      probe.mainImported=true;
+    } finally {
+      SceneLibrary.prototype.start = originalStart;
+    }
+  </script>
+</body>
+</html>

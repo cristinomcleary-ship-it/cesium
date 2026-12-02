@@ -137,6 +137,8 @@ export class SceneLibrary {
     this.render(); return this.listVideoOverlaySchemes();
   }
   get busy() { return this.starting || this.pending > 0 || this.restoring.size > 0 || Boolean(this.photogrammetryCommits?.size) || Boolean(this.hooks.cadLoads?.values().length); }
+  /** Read-only startup/restore feedback for scene summaries. */
+  get loadError(): string { return this.error; }
   start() {
     this.catalogueReady = new Promise(resolve => { this.catalogueLoaded = resolve; });
     this.ready = this.initialize();

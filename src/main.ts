@@ -96,6 +96,9 @@ import type { CadCoordinateOptions, CadDisplayMode, ImportRecord, TilesetOptions
 import "./style.css";
 import { installFunctionCenters, type FunctionCenterAction, type FunctionCentersController } from './functionCenters';
 import './functionCenters.css';
+import './workbenchTheme.css';
+import { workbenchIcon } from './workbenchIcons';
+import { ScenePresentation, type ScenePresentationAction } from './scenePresentation';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 
 let temporaryWorks: TemporaryWorksPanel | undefined;
@@ -104,6 +107,10 @@ let engineeringComponents: EngineeringComponentsController | undefined;
 let modelContactOcclusion: ModelContactOcclusionController | undefined;
 let sceneDisplayPanel: SceneDisplayPanel | undefined;
 let functionCenters: FunctionCentersController | undefined;
+let scenePresentation: ScenePresentation | undefined;
+let scenePresentationItems: readonly SceneDisplayItem[] = [];
+let scenePresentationReady = false;
+let scenePresentationError: string | undefined;
 let sceneDisplayReady = false, sceneDisplayFrame = 0;
 let sceneDisplayOverrides: Record<string, boolean> = Object.create(null);
 
@@ -114,29 +121,29 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <div class="shell workbench-right-dock">
     <header class="app-header">
       <div class="brand">
-        <span class="brand-mark">C</span>
+        <span class="brand-mark" aria-hidden="true">${workbenchIcon('cube')}</span>
         <div><strong>工程数据浏览器</strong><small>CESIUM · CAD · 3D TILES</small></div>
       </div>
       <nav class="tabs" aria-label="功能菜单">
-        <button class="tab" data-tab="overview" data-label="平台总览" data-menu-icon="◫">平台总览</button>
-        <button class="tab" data-tab="sandtable" data-label="电子沙盘" data-menu-icon="◈">电子沙盘</button>
-        <button class="tab active" data-tab="cad" data-label="CAD 图纸" data-menu-icon="⌁" aria-current="page">CAD 图纸</button>
-        <button class="tab" data-tab="models" data-label="工程模型" data-menu-icon="◆">工程模型</button>
-        <button class="tab" data-tab="temporary-works" data-label="临建规划" data-menu-icon="▧">临建规划</button>
-        <button class="tab" data-tab="machinery" data-label="施工机械" data-menu-icon="⚙">施工机械</button>
-        <button class="tab" data-tab="rail-safety" data-label="邻近营业线管控" data-menu-icon="◇">邻近营业线管控</button>
-        <button class="tab" data-tab="tiles" data-label="倾斜摄影" data-menu-icon="▦">倾斜摄影</button>
-        <button class="tab" data-tab="gis" data-label="GIS 数据" data-menu-icon="◎">GIS 数据</button>
-        <button class="tab" data-tab="videoar" data-label="视频 AR" data-menu-icon="◉">视频 AR</button>
-        <button class="tab" data-tab="markup" data-label="标绘" data-menu-icon="✎">标绘</button>
-        <button class="tab" data-tab="report" data-label="3维汇报" data-menu-icon="▣">3维汇报</button>
+        <button class="tab" data-tab="overview" data-label="平台总览">${workbenchIcon('overview')}平台总览</button>
+        <button class="tab" data-tab="sandtable" data-label="电子沙盘">${workbenchIcon('sandtable')}电子沙盘</button>
+        <button class="tab active" data-tab="cad" data-label="CAD 图纸" aria-current="page">${workbenchIcon('cad')}CAD 图纸</button>
+        <button class="tab" data-tab="models" data-label="工程模型">${workbenchIcon('cube')}工程模型</button>
+        <button class="tab" data-tab="temporary-works" data-label="临建规划">${workbenchIcon('construction')}临建规划</button>
+        <button class="tab" data-tab="machinery" data-label="施工机械">${workbenchIcon('machinery')}施工机械</button>
+        <button class="tab" data-tab="rail-safety" data-label="邻近营业线管控">${workbenchIcon('safety')}邻近营业线管控</button>
+        <button class="tab" data-tab="tiles" data-label="倾斜摄影">${workbenchIcon('tiles')}倾斜摄影</button>
+        <button class="tab" data-tab="gis" data-label="GIS 数据">${workbenchIcon('gis')}GIS 数据</button>
+        <button class="tab" data-tab="videoar" data-label="视频 AR">${workbenchIcon('video')}视频 AR</button>
+        <button class="tab" data-tab="markup" data-label="标绘">${workbenchIcon('markup')}标绘</button>
+        <button class="tab" data-tab="report" data-label="3维汇报">${workbenchIcon('report')}3维汇报</button>
       </nav>
-      <button id="openSafetyWorkspace" class="text-button safety-entry-button" type="button">现场工作台</button>
+      <button id="openSafetyWorkspace" class="text-button safety-entry-button" type="button">${workbenchIcon('overview')}现场工作台</button>
       <a href="/ar-v2.html" class="text-button" title="独立视觉定位与融合">AR V2</a>
       <div class="workspace-mode"><span class="workspace-pulse"></span><span>数字孪生工作台</span></div>
     </header>
     <aside class="sidebar">
-      <nav class="workbench-dock-tabs" aria-label="右侧工作区"><button type="button" data-dock="display" aria-pressed="true">场景显示</button><button type="button" data-dock="editor" aria-pressed="false">参数编辑</button></nav>
+      <nav class="workbench-dock-tabs" aria-label="右侧工作区"><button type="button" data-dock="display" aria-pressed="true">${workbenchIcon('display')}场景显示</button><button type="button" data-dock="editor" aria-pressed="false">${workbenchIcon('settings')}参数编辑</button></nav>
       <div id="workbenchDisplayHost"></div>
       <div id="workbenchEditorHost" hidden>
       <div class="workbench-parameters">
@@ -324,7 +331,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       ${electronicSandTableStageHtml}
       <div class="topbar">
         <span id="coords">经度 -- · 纬度 -- · 高程 --</span>
-        <div class="map-controls"><label>底图<select id="basemap"><option value="street">街道图</option><option value="satellite">Esri 卫星影像</option><option value="custom">自定义卫星底图</option><option value="local">本地影像文件</option><option value="none">无底图</option></select></label><button id="configureBasemap" title="设置底图">⚙</button><button id="homeView" title="返回初始视角">⌂</button></div>
+        <div class="map-controls"><label>底图<select id="basemap"><option value="street">街道图</option><option value="satellite">Esri 卫星影像</option><option value="custom">自定义卫星底图</option><option value="local">本地影像文件</option><option value="none">无底图</option></select></label><button id="configureBasemap" title="设置底图" aria-label="设置底图">${workbenchIcon('settings')}</button><button id="homeView" title="返回初始视角" aria-label="返回初始视角">${workbenchIcon('home')}</button></div>
       </div>
       <div id="customBasemapPanel" class="basemap-panel hidden">
         <div class="basemap-panel-title"><strong>自定义卫星底图</strong><button id="closeBasemapPanel" title="关闭">×</button></div>
@@ -3480,6 +3487,24 @@ function setWorkbenchDock(mode: 'display' | 'editor'): void {
   if (mode === 'display') scheduleSceneDisplay();
 }
 
+function publishScenePresentation(): void {
+  const snapshot = managementWorkspace?.ui.getSnapshot();
+  const projectName = snapshot?.projects.find(project => project.id === snapshot.projectId)?.name ?? '当前工程';
+  scenePresentation?.setSnapshot({ projectName, items: scenePresentationItems, overrides: sceneDisplayOverrides, ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
+}
+
+function openPresentationAction(action: ScenePresentationAction): void {
+  if (action === 'home') { document.getElementById('homeView')?.click(); return; }
+  scenePresentation?.close(false);
+  if (action === 'display') {
+    openCenterAction('display');
+    document.querySelector<HTMLButtonElement>('[data-dock="display"]')?.focus();
+  } else if (action !== 'workbench') {
+    functionCenters?.openCenter(action);
+    document.querySelector<HTMLElement>(`.function-center[data-center="${action}"] > summary`)?.focus();
+  }
+}
+
 function canLeaveWorkbench(target?: string): boolean {
   if (photogrammetryEditor?.busy) { toast('摄影位置正在保存，请完成后再切换。', true); return false; }
   const allowed = prepareWorkbenchLeave(target, {
@@ -3606,12 +3631,15 @@ function syncSceneDisplay(): void {
     edit: async () => { if (managementWorkspace?.isOpen) { await managementWorkspace.editFieldObject(object.kind, object.id); return; } requestedRailDisplayObject = { kind: object.kind, id: object.id }; document.querySelector<HTMLButtonElement>('.tab[data-tab="rail-safety"]')?.click(); } });
   for (const object of managementWorkspace?.isOpen && !state?.canView ? [] : markupTools?.getDisplayItems() ?? []) items.push({ ...localRemoval(markupTools?.getDisplayObjectRemoval(object.id)), id: `markup:${object.id}`, name: object.name, category: '标绘对象', visible: object.defaultVisible,
     edit: () => { markupTools?.assertCanSelectDisplayObject(object.id); if (openExistingEditor('markup')) markupTools?.selectDisplayObject(object.id); } });
+  scenePresentationItems = items;
   sceneDisplayPanel.setContext(state?.projectId ?? 'workbench-local', state?.actorId, items);
+  publishScenePresentation();
   for (const layer of imports) applyImportDisplay(layer);
   applyPendingCadDisplay();
 }
 function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boolean): void {
   sceneDisplayOverrides = overrides;
+  publishScenePresentation();
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) surfaceEdits?.setPlanVisible(plan.id, overrides[`surface-edit:${plan.id}`] ?? plan.visible);
   applyPendingCadDisplay();
   for (const plan of temporaryWorks?.getDisplayItems() ?? []) {
@@ -3716,13 +3744,74 @@ functionCenters = installFunctionCenters(document.querySelector<HTMLElement>('.a
   onAction: openCenterAction,
   onError: error => toast(error instanceof Error ? error.message : String(error), true),
 });
+let restorePresentationWorkbench: (() => void) | undefined;
+scenePresentation = new ScenePresentation(document.getElementById('app')!, {
+  beforeOpen: () => {
+    if (managementWorkspace?.isOpen || document.body.classList.contains('safety-workspace-open')) return false;
+    if (!canLeaveWorkbench() || (managementWorkspace && !managementWorkspace.prepareWorkbenchNavigation())) return false;
+    ++workbenchNavigationGeneration;
+    const previousTab = document.querySelector<HTMLButtonElement>('.tab.active');
+    const previousDock = document.getElementById('workbenchDisplayHost')!.hidden ? 'editor' : 'display';
+    restorePresentationWorkbench = () => {
+      if (!previousTab?.isConnected || viewer.isDestroyed()) return;
+      const tab = previousTab.dataset.tab;
+      if (managementWorkspace && (tab === 'machinery' || tab === 'rail-safety')) {
+        const navigation = ++workbenchNavigationGeneration;
+        const isCurrent = () => navigation === workbenchNavigationGeneration && !scenePresentation?.isOpen && !viewer.isDestroyed();
+        const restored = tab === 'machinery'
+          ? managementWorkspace.openWorkbenchMachinery(undefined, isCurrent)
+          : managementWorkspace.openWorkbenchRailSafety(isCurrent);
+        setWorkbenchDock(previousDock);
+        // Panel-open callbacks also select the editor; restore the dock after the async open.
+        void restored.then(() => { if (isCurrent()) setWorkbenchDock(previousDock); })
+          .catch(error => { if (isCurrent()) toast(`返回工作台失败：${error instanceof Error ? error.message : String(error)}`, true); });
+        return;
+      }
+      // Restore through the original navigation lifecycle, including AR and sand-table panels.
+      previousTab.click();
+      setWorkbenchDock(previousDock);
+    };
+    digitalTwinOverview.close();
+    modelEditor.endEditing(); modelAppearancePanel.close();
+    videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
+    electronicSandTable?.stopTour(); sandTablePresentation?.deactivate(); sandTableFacilities?.deactivate();
+    document.querySelector<HTMLButtonElement>('.function-centers-close')?.click();
+    return true;
+  },
+  onAction: openPresentationAction,
+  onOpenChange: open => {
+    if (!open) { const restore = restorePresentationWorkbench; restorePresentationWorkbench = undefined; restore?.(); }
+    requestAnimationFrame(() => { if (!viewer.isDestroyed()) { viewer.resize(); viewer.scene.requestRender(); } });
+  },
+  onError: message => toast(message, true),
+});
+const presentationEntry = document.createElement('button');
+presentationEntry.type = 'button'; presentationEntry.id = 'openScenePresentation';
+presentationEntry.className = 'function-center-action presentation-entry';
+presentationEntry.innerHTML = `${workbenchIcon('display')}<span>展示大屏</span>`;
+presentationEntry.addEventListener('click', () => { publishScenePresentation(); scenePresentation?.open(); });
+document.querySelector('.function-centers-search')!.after(presentationEntry);
+onPageDispose(() => { restorePresentationWorkbench = undefined; scenePresentation?.dispose(); scenePresentation = undefined; presentationEntry.remove(); });
 onPageDispose(() => functionCenters?.dispose());
 onPageDispose(() => { sceneDisplayReady = false; cancelAnimationFrame(sceneDisplayFrame); sceneDisplayFrame = 0; sceneDisplayPanel?.dispose(); });
 scheduleSceneDisplay();
-void projectLibrary.start().then(() => {
+const sceneLibraryStartup = projectLibrary.start();
+void projectLibrary.catalogueReady.then(() => {
+  if (viewer.isDestroyed()) return;
+  scenePresentationReady = true;
+  publishScenePresentation();
+});
+// Show the presentation immediately; large model restores continue in the original background flow.
+if (new URLSearchParams(window.location.search).get('screen') === 'display') scenePresentation.open();
+void sceneLibraryStartup.then(() => {
+  publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
   if (["safety", "management"].includes(new URLSearchParams(window.location.search).get("screen") || "")) void openSafetyWorkspace();
+}).catch(error => {
+  scenePresentationError = `场景资料读取失败：${error instanceof Error ? error.message : String(error)}`;
+  publishScenePresentation();
+  toast(scenePresentationError, true);
 });
 $("#basemap").addEventListener("change", () => projectLibrary?.saveView());
 
