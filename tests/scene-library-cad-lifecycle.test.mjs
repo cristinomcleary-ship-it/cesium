@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { Cartesian3, Matrix4, PerspectiveFrustum } from 'cesium';
 
 const original = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch,
   controls: globalThis.__sceneLibraryCadTest };
@@ -335,6 +336,30 @@ test('camera takeover before access readiness prevents the deferred saved view f
   f.camera.positionWC = { x: 100, y: 200, z: 300 }; f.owner.markSceneInteraction();
   prepared.resolve(); await f.loadStarted.promise; f.compile.resolve(); await started;
   assert.equal(f.setViews.length, 0); assert.deepEqual(f.owner.lastMapView.position, [100, 200, 300]);
+});
+
+test('presentation camera flights do not save or replace the original workbench camera across repeated presets', async () => {
+  const f = fixture(); const started = f.owner.start();
+  await f.loadStarted.promise; f.compile.resolve(); await started;
+  Object.assign(f.camera, { position: f.camera.positionWC, up: f.camera.upWC, direction: f.camera.directionWC,
+    right: new Cartesian3(1, 0, 0), transform: Matrix4.clone(Matrix4.IDENTITY), lookAtTransform() {},
+    frustum: new PerspectiveFrustum({ fov: 1, aspectRatio: 1 }) });
+  const previous = { ...f.camera.positionWC };
+  f.owner.beginPresentationCamera();
+  Object.assign(f.camera.position, { x: 200, y: 300, z: 400 });
+  f.camera.moveEnd.raiseEvent();
+  f.owner.beginPresentationCamera();
+  Object.assign(f.camera.position, { x: 500, y: 600, z: 700 });
+  f.camera.moveEnd.raiseEvent();
+  f.owner.endPresentationCamera();
+  assert.deepEqual(f.camera.position, previous);
+  f.camera.moveEnd.raiseEvent();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(f.requests.filter(request => request.path === '/__library/view').length, 0);
+  Object.assign(f.camera.position, { x: 80, y: 90, z: 100 });
+  f.camera.moveEnd.raiseEvent();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(f.requests.filter(request => request.path === '/__library/view').length, 1);
 });
 
 test('the delayed initial moveStart at the constructor camera pose does not suppress normal saved-view restoration', async () => {

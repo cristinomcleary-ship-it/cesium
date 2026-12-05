@@ -2,6 +2,7 @@ import type { SceneDisplayItem } from './sceneDisplayPanel';
 import { summarizeScenePresentation } from './scenePresentationData';
 import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentationEffects } from './scenePresentationEffects';
+import type { PresentationView } from './scenePresentationViews';
 import './scenePresentation.css';
 
 export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'import' | 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
@@ -10,15 +11,23 @@ export type ScenePresentationSnapshot = {
   items: readonly SceneDisplayItem[];
   overrides: Readonly<Record<string, boolean>>;
   ready: boolean;
+  view?: PresentationView;
   error?: string;
 };
 type Options = {
   beforeOpen: () => boolean;
   onAction: (action: ScenePresentationAction) => void;
+  onView: (view: PresentationView) => void;
+  onBasemapChange: (value: string) => void;
   onOpenChange: (open: boolean) => void;
   onError: (message: string) => void;
 };
 const palette = ['#43d9ff', '#3c8cff', '#5ee3bd', '#c2a3ff', '#f0c766', '#89b8e8'];
+const views: [PresentationView, Parameters<typeof workbenchIcon>[0], string, string][] = [
+  ['pipelines', 'pipeline', '地下管线', '查看地下管线与结构模型'],
+  ['machinery', 'machinery', '机械管理', '查看施工机械与倾斜摄影'],
+  ['overview', 'sandtable', '项目总览', '查看倾斜摄影与结构模型'],
+];
 const shortcuts: [ScenePresentationAction, Parameters<typeof workbenchIcon>[0], string, string][] = [
   ['data', 'tiles', '数据资源', '图纸 · 模型'], ['scene', 'cube', '三维场景', '对象 · 标绘'],
   ['construction', 'construction', '临建规划', '设施 · 布置'], ['safety', 'safety', '安全管控', '机械 · 邻营'],
@@ -40,6 +49,7 @@ export class ScenePresentation {
   private readonly clock: HTMLElement;
   private readonly objects: HTMLElement;
   private readonly search: HTMLInputElement;
+  private readonly basemap: HTMLSelectElement;
   private readonly effects: ScenePresentationEffects;
   private readonly listeners: (() => void)[] = [];
 
@@ -62,7 +72,14 @@ export class ScenePresentation {
         </aside>
         <section class="sp-center" aria-label="当前三维场景">
           <div class="sp-scene-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <div class="sp-center-bottom"><div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div><nav class="sp-scene-actions" aria-label="三维场景操作"><button type="button" data-sp-action="home">${workbenchIcon('home')}初始视角</button><button type="button" data-sp-action="display">${workbenchIcon('display')}对象目录</button><button type="button" data-sp-action="import">${workbenchIcon('tiles')}导入资料</button></nav></div>
+          <div class="sp-center-bottom">
+            <div class="sp-map-settings">
+              <div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div>
+              <label class="sp-basemap">底图<select data-sp-basemap aria-label="展示页底图"></select></label>
+            </div>
+            <div class="sp-views" role="group" aria-label="展示视角">${views.map(([view, icon, label, title]) => `<button type="button" data-sp-view="${view}" aria-pressed="false" title="${title}">${workbenchIcon(icon)}${label}</button>`).join('')}</div>
+            <nav class="sp-scene-actions" aria-label="三维场景操作"><button type="button" data-sp-action="home">${workbenchIcon('home')}初始视角</button><button type="button" data-sp-action="display">${workbenchIcon('display')}对象目录</button><button type="button" data-sp-action="import">${workbenchIcon('tiles')}导入资料</button></nav>
+          </div>
         </section>
         <aside class="sp-column sp-right" aria-label="场景状态与对象">
           ${panel('04', '场景显示状态', 'VISIBILITY', '<div class="sp-status-rings" data-sp-status></div><p class="sp-status-caption">以当前场景与个人显示设置为准</p>')}
@@ -75,6 +92,8 @@ export class ScenePresentation {
     this.clock = this.node('[data-sp-clock]');
     this.objects = this.node('[data-sp-objects]');
     this.search = this.node<HTMLInputElement>('.sp-search input');
+    this.basemap = this.node<HTMLSelectElement>('[data-sp-basemap]');
+    this.listen(this.basemap, 'change', () => this.options.onBasemapChange(this.basemap.value));
     const motionButton = this.node<HTMLButtonElement>('[data-sp-effects]');
     this.effects = new ScenePresentationEffects(this.root, state => {
       motionButton.textContent = state.reduced ? '静态粒子' : state.enabled ? '粒子：开' : '粒子：停';
@@ -90,6 +109,8 @@ export class ScenePresentation {
         const action = button.dataset.spAction as ScenePresentationAction;
         if (action === 'workbench') this.close();
         else this.options.onAction(action);
+      } else if (button.dataset.spView) {
+        this.options.onView(button.dataset.spView as PresentationView);
       } else if (button.dataset.spCategory) {
         this.search.value = button.dataset.spCategory;
         this.renderObjects();
@@ -151,10 +172,19 @@ export class ScenePresentation {
   setSnapshot(snapshot: ScenePresentationSnapshot): void {
     if (this.disposed) return;
     this.snapshot = {...snapshot, items:[...snapshot.items], overrides:{...snapshot.overrides}};
-    const signature = JSON.stringify([snapshot.projectName, snapshot.ready, snapshot.error, snapshot.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, !!item.locate, item.detail]), snapshot.overrides]);
+    const signature = JSON.stringify([snapshot.projectName, snapshot.ready, snapshot.error, snapshot.view, snapshot.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, !!item.locate, item.detail]), snapshot.overrides]);
     if (signature === this.signature) return;
     this.signature = signature;
     if (this.openState) this.render();
+  }
+
+  setBasemapOptions(selected: string, options: readonly {value: string; label: string}[]): void {
+    if (this.disposed) return;
+    const current = this.basemap.options;
+    if (current.length !== options.length || options.some((item, i) => current[i].value !== item.value || current[i].text !== item.label)) {
+      this.basemap.replaceChildren(...options.map(item => new Option(item.label, item.value)));
+    }
+    this.basemap.value = selected;
   }
 
   private updateClockTimer(): void {
@@ -170,6 +200,9 @@ export class ScenePresentation {
 
   private render(): void {
     const {items, overrides, ready, error} = this.snapshot;
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-sp-view]')) {
+      button.setAttribute('aria-pressed', String(this.snapshot.view === button.dataset.spView));
+    }
     const summary = summarizeScenePresentation(items, overrides);
     const metric = (value: number) => ready ? number(value) : '—';
     this.root.setAttribute('aria-label', `工程数字孪生展示大屏 · ${this.snapshot.projectName || '当前工程'}`);

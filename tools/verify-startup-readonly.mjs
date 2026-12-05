@@ -83,7 +83,17 @@ try {
       new MutationObserver(observe).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     });
     await page.goto(base + '/?screen=display', { waitUntil: 'domcontentloaded', timeout: 120000 });
-    await page.waitForFunction(() => window.__startupProbe.settledAt, undefined, { timeout: 120000 });
+    try {
+      await page.waitForFunction(() => window.__startupProbe.settledAt, undefined, { timeout: 120000 });
+    } catch (error) {
+      report.unfinished = await page.evaluate(() => ({
+        status: document.querySelector('#libraryStatus')?.textContent,
+        display: document.querySelector('[data-sp-state]')?.textContent,
+        rendererError: document.querySelector('.cesium-widget-errorPanel')?.textContent,
+        sceneAt: window.__startupProbe.sceneAt, contextAt: window.__startupProbe.contextAt,
+      }));
+      throw error;
+    }
     await page.waitForTimeout(1500);
     const result = await page.evaluate(async () => {
       const canvas = document.querySelector('.cesium-widget canvas'), gl = canvas.getContext('webgl2'), extension = gl.getExtension('WEBGL_debug_renderer_info');
@@ -99,6 +109,32 @@ try {
     assert.match(result.renderer, /NVIDIA.*RTX 4080/);
     assert(!/需展开重试/.test(result.status), result.status);
     if (round === 0) await page.screenshot({ path: join(output, `startup-${mode}.png`), timeout: 30000 });
+    if (mode === 'candidate' && round === 0 && process.env.CHECK_DISPLAY_VIEWS === '1') {
+      assert.equal(await page.locator('[data-sp-basemap]').inputValue(), 'satellite');
+      const readCounts = () => page.locator('.sp-visibility-row').evaluateAll(rows =>
+        Object.fromEntries(rows.map(row => [row.querySelector('span').textContent,
+          row.querySelector('b').textContent.split('/').map(value => Number(value.replaceAll(',', '').trim()))])));
+      const before = await readCounts();
+      result.views = {};
+      for (const [view, visible] of [
+        ['pipelines', ['地下管线', '工程模型']], ['machinery', ['实景模型', '施工机械']], ['overview', ['实景模型', '工程模型']],
+      ]) {
+        await page.locator(`[data-sp-view="${view}"]`).click();
+        await page.waitForFunction(view => document.querySelector(`[data-sp-view="${view}"]`)?.getAttribute('aria-pressed') === 'true', view);
+        const counts = await readCounts();
+        for (const [category, [shown, total]] of Object.entries(counts)) {
+          if (!['工程模型', '实景模型', '地下管线', '施工机械'].includes(category)) assert.deepEqual(counts[category], before[category]);
+          else if (!visible.includes(category)) assert.equal(shown, 0, category);
+          else assert(shown >= before[category][0] && shown <= total, category);
+        }
+        result.views[view] = counts;
+        await page.waitForTimeout(1200);
+        await page.screenshot({ path: join(output, `view-${view}.png`), timeout: 30000 });
+      }
+      await page.locator('[data-sp-action="workbench"]').click();
+      await page.locator('#returnScenePresentation').click();
+      assert.deepEqual(await readCounts(), before);
+    }
     await page.locator('.sp-scene-actions [data-sp-action="display"]').click();
     const cad = page.locator('details[data-category="CAD 图纸"]').first();
     if (await cad.getAttribute('open') === null) await cad.locator(':scope > summary').click();

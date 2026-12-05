@@ -64,9 +64,11 @@ function sameCamera(actual, expected) {
     assert(Math.abs(actual[key][i] - expected[key][i]) < 1e-6, `Camera ${key} changed: ${JSON.stringify({ actual, expected })}`);
 }
 async function scenario(denied, cameraBoundary = false) {
+  const navigatesDuringRestore = cameraBoundary === 'queued' || cameraBoundary === 'cancelled';
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage(); page.setDefaultTimeout(30000);
   const state = { stateRequests: 0, metricsRequests: 0, pipelineRequests: 0, modelRequests: 0, metricsReleased: false, metricsFinished: false };
+  let closing = false;
   let releaseMetrics; const metricsGate = new Promise(resolve => { releaseMetrics = resolve; });
   let releaseModel; const modelGate = new Promise(resolve => { releaseModel = resolve; });
   page.on('pageerror', error => report.pageErrors.push({ denied, error: String(error.stack || error) }));
@@ -85,7 +87,7 @@ async function scenario(denied, cameraBoundary = false) {
     if (path === '/__startup_boundary__/page') return route.fulfill({ contentType: 'text/html', body: html });
     if (path === '/__startup_boundary__/model.glb') {
       state.modelRequests++; if (cameraBoundary) await modelGate;
-      if (!page.isClosed()) return route.fulfill({ contentType: 'model/gltf-binary', body: model });
+      if (!closing && !page.isClosed()) return route.fulfill({ contentType: 'model/gltf-binary', body: model });
       return;
     }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && path.startsWith('/__')) {
@@ -99,7 +101,7 @@ async function scenario(denied, cameraBoundary = false) {
     }
     if (path === '/__management/metrics') {
       state.metricsRequests++; await metricsGate;
-      if (page.isClosed()) return;
+      if (closing || page.isClosed()) return;
       const response = await route.fetch(); await route.fulfill({ response }); state.metricsFinished = true; return;
     }
     if (path === '/__underground-pipelines') {
@@ -119,6 +121,15 @@ async function scenario(denied, cameraBoundary = false) {
       const beforeModelReady = await cameraSnapshot(page);
       assert.notDeepEqual(beforeModelReady.position, savedView.position, 'Saved view must wait for resource restoration');
       let takeover;
+      if (navigatesDuringRestore) {
+        await page.locator('[data-sp-view="machinery"]').click();
+        await page.locator('[data-sp-view="overview"]').click();
+        assert.equal(await page.locator('[data-sp-view][aria-pressed="true"]').count(), 0);
+        if (cameraBoundary === 'cancelled') {
+          await page.locator('[data-sp-action="workbench"]').click();
+          await page.locator('#returnScenePresentation').click();
+        }
+      }
       if (cameraBoundary === 'takeover') {
         // Exercise a real Cesium camera move, without changing the library guard.
         await page.evaluate(() => { const viewer = startupBoundary.viewer, target = viewer.camera.positionWC.clone();
@@ -130,11 +141,23 @@ async function scenario(denied, cameraBoundary = false) {
       cameraEvidence = { beforeModelReady, ...(takeover ? { takeover } : {}), savedViewDeferredUntilModelReady: true };
     }
     await page.waitForFunction(() => window.startupBoundary?.settled, undefined, { timeout: 60000 });
+    if (cameraBoundary === 'queued') {
+      await page.waitForFunction(() => document.querySelector('[data-sp-view="overview"]')?.getAttribute('aria-pressed') === 'true');
+      await page.locator('[data-sp-action="workbench"]').click();
+      await page.locator('#returnScenePresentation').click();
+    }
     if (cameraEvidence) {
       const afterRestore = await cameraSnapshot(page); sameCamera(afterRestore, cameraEvidence.takeover ?? savedView);
       cameraEvidence.afterRestore = afterRestore;
     }
     assert(await page.locator('.scene-presentation').isVisible(), 'Display deep link must remain usable during startup');
+    if (navigatesDuringRestore) {
+      // A deliberate workbench revisit may refresh permissions. The uninterrupted
+      // startup scenarios below separately verify the single initial request.
+      assert.equal(await page.locator('[data-sp-view][aria-pressed="true"]').count(), 0);
+      assert.equal(state.modelRequests, 1);
+      return { cameraEvidence, modelRequests: state.modelRequests, finalView: 'original' };
+    }
     const runtime = await page.evaluate(async () => {
       const p = startupBoundary, w = window.__managementWorkspace; await w.ready;
       const resources = w.safety.options.getImports();
@@ -161,6 +184,23 @@ async function scenario(denied, cameraBoundary = false) {
         return false;
       });
       assert.equal(pipeVisible, true, 'Saved pipeline must be attached while metrics are still pending');
+      if (!cameraBoundary) {
+        const original = await cameraSnapshot(page);
+        for (const [view, model, pipeline] of [['pipelines', true, true], ['machinery', false, false], ['overview', true, false]]) {
+          await page.locator(`[data-sp-view="${view}"]`).click();
+          await page.waitForFunction(({view, model, pipeline}) => {
+            const layer = window.__managementWorkspace.safety.options.getImports().find(item => item.id === 'startup-model');
+            const pipe = document.querySelector('[data-sp-object="pipeline:startup-pipeline"]');
+            return document.querySelector(`[data-sp-view="${view}"]`)?.getAttribute('aria-pressed') === 'true'
+              && layer?.resource.show === model && pipe && !pipe.disabled === pipeline;
+          }, {view, model, pipeline});
+        }
+        await page.locator('[data-sp-action="workbench"]').click();
+        sameCamera(await cameraSnapshot(page), original);
+        await page.locator('#returnScenePresentation').click();
+        await page.waitForFunction(() => document.querySelector('[data-sp-object="pipeline:startup-pipeline"]')?.disabled === false);
+        assert.equal(await page.locator('[data-sp-view][aria-pressed="true"]').count(), 0);
+      }
     }
     const beforeRelease = { ...state };
     await page.screenshot({ path: join(output, denied ? 'permission-denied.png' : cameraBoundary === 'takeover' ? 'camera-retained-after-model-ready.png'
@@ -177,7 +217,7 @@ async function scenario(denied, cameraBoundary = false) {
       cameraTrace: window.startupBoundary?.trace,
     })).catch(() => null) };
     await page.screenshot({ path: join(output, 'failure.png') }).catch(() => {}); throw error;
-  } finally { releaseModel(); releaseMetrics(); await context.close(); }
+  } finally { closing = true; releaseModel(); releaseMetrics(); await context.close(); }
 }
 try {
   browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -186,6 +226,8 @@ try {
   await check('denied project permissions settle startup without model or pipeline reads', () => scenario(true));
   await check('saved view restores after the held model finishes when the camera is untouched', () => scenario(false, 'saved'));
   await check('camera takeover during a held model restore is preserved after completion', () => scenario(false, 'takeover'));
+  await check('only the latest requested display view applies after model restore and exit recovers the saved camera', () => scenario(false, 'queued'));
+  await check('leaving display during startup discards pending view changes', () => scenario(false, 'cancelled'));
   await check('startup introduces no uncaught errors or business mutations', async () => { assert.deepEqual(report.pageErrors, []); assert.deepEqual(report.businessWrites, []); });
   report.result = 'passed';
 } catch (error) { report.result = 'failed'; report.error = String(error.stack || error); process.exitCode = 1; }

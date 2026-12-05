@@ -46,7 +46,7 @@ async function openEditor(id) {
   if (id) { await role('resource').selectOption(id); await ready(id); }
 }
 async function createDraft(code, kind, index = 0) {
-  await action('create').click(); await ready();
+  await action('create').click(); await action('manual-create').click(); await ready();
   assert.equal(await role('manage-sensors').inputValue(), 'no');
   await fill(role('equipment-code'), code); await fill(role('equipment-name'), `${code} 验收机械`);
   await role('construction-class').selectOption('C');
@@ -92,9 +92,91 @@ try {
   await page.waitForFunction(() => window.__managementWorkspace?.ui.getSnapshot()?.projectId, undefined, { timeout: 60000 }); await page.locator('#basemap').selectOption('none');
   await check('cancel-new-draft-keeps-ledger-empty', async () => {
     await openEditor(); const count = (await activeResources()).length; await action('create').click(); await ready();
+    assert.equal(await role('quick-asset').isDisabled(), true);
+    await action('manual-create').click(); await ready();
     assert.equal(await role('asset').isDisabled(), true); assert.equal(await role('manage-sensors').inputValue(), 'no');
     await fill(role('equipment-code'), 'CANCEL-ME'); await fill(role('equipment-name'), '取消草稿不得落库'); await action('cancel').click(); await ready();
     assert.equal((await activeResources()).length, count); return { recordsBefore: count, recordsAfter: (await activeResources()).length };
+  });
+  await check('name-type-map-click-places-editable-draft', async () => {
+    const count = (await activeResources()).length;
+    await action('create').click();
+    assert.equal(await role('full-editor').isVisible(), false);
+    await fill(role('quick-name'), '地图点选验收机械');
+    await role('quick-asset').selectOption('pile');
+    await action('pause-placement').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await action('resume-placement').waitFor({ state: 'visible' });
+    assert.equal((await activeResources()).length, count);
+    await action('resume-placement').click();
+    const pixel = await page.evaluate(() => {
+      const viewer = window.__managementWorkspace.viewer, canvas = viewer.canvas;
+      const rect = canvas.getBoundingClientRect();
+      for (const xRatio of [.5, .4, .6]) for (const yRatio of [.5, .6, .4]) {
+        const x = rect.width * xRatio, y = rect.height * yRatio;
+        if (document.elementFromPoint(rect.left + x, rect.top + y) === canvas && viewer.camera.pickEllipsoid({ x, y }, viewer.scene.globe.ellipsoid)) return { x: rect.left + x, y: rect.top + y };
+      }
+    });
+    assert(pixel, 'A visible globe point must be available outside the panel');
+    await page.mouse.click(pixel.x, pixel.y);
+    await role('full-editor').waitFor({ state: 'visible' });
+    const id = await page.evaluate(() => window.__managementWorkspace.machinery.selectedId);
+    await displayed(id);
+    assert.equal(await role('equipment-name').inputValue(), '地图点选验收机械');
+    assert.match(await role('equipment-code').inputValue(), /^JX-/);
+    assert.equal(await role('construction-class').inputValue(), '');
+    await action('save').click();
+    assert.match(await role('status').innerText(), /请选择施工分类/);
+    assert.equal((await activeResources()).length, count);
+    const longitude = Number(await coord('longitude').inputValue());
+    await fill(field('overall_scale'), 2);
+    await role('construction-class').selectOption('B+window');
+    await save('machinery.create');
+    const placed = await record(id);
+    assert.equal(placed.machinery.assetId, 'pile');
+    assert.equal(placed.machinery.parameters.overall_scale, 2);
+    assert.equal(placed.machinery.placement.longitude, longitude);
+    assert.equal(placed.machinery.constructionClass, 'B+window');
+    assert.equal((await activeResources()).length, count + 1);
+    return { explicitClass: placed.machinery.constructionClass, editedScale: placed.machinery.parameters.overall_scale, equipmentCode: placed.equipmentCode };
+  });
+  await check('presentation-switches-machine-visibility-camera-and-returns-to-workbench', async () => {
+    const machine = (await activeResources()).find(item => item.name === '地图点选验收机械');
+    assert(machine);
+    await role('visible').uncheck(); await save();
+    const original = await record(machine.id);
+    const originalCamera = await page.evaluate(() => {
+      const position = window.__managementWorkspace.viewer.camera.positionWC;
+      return [position.x, position.y, position.z];
+    });
+    await page.locator('#returnScenePresentation').click();
+    for (const view of ['pipelines', 'machinery', 'overview']) {
+      await page.locator(`[data-sp-view="${view}"]`).click();
+      await page.waitForFunction(({ view, id }) => {
+        const runtime = window.__managementWorkspace;
+        const entity = runtime.machinery.scene.source.entities.getById('machinery:' + id);
+        return document.querySelector(`[data-sp-view="${view}"]`)?.getAttribute('aria-pressed') === 'true' &&
+          entity?.isShowing === (view === 'machinery');
+      }, { view, id: machine.id });
+      if (view === 'machinery') await page.waitForFunction(id => {
+        const runtime = window.__managementWorkspace, viewer = runtime.viewer;
+        const anchor = runtime.machinery.scene.source.entities.getById('machinery:' + id).position.getValue(viewer.clock.currentTime);
+        const camera = viewer.camera, origin = camera.positionWC, direction = camera.directionWC;
+        const x = anchor.x - origin.x, y = anchor.y - origin.y, z = anchor.z - origin.z;
+        const distance = Math.hypot(x, y, z);
+        return distance < 500 && (direction.x * x + direction.y * y + direction.z * z) / distance > 0.98;
+      }, machine.id);
+    }
+    await page.locator('[data-sp-action="workbench"]').click();
+    await panel().waitFor({ state: 'visible' }); await ready(machine.id);
+    assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'machinery');
+    await page.waitForFunction(({ originalCamera, id }) => {
+      const runtime = window.__managementWorkspace, p = runtime.viewer.camera.positionWC;
+      return Math.hypot(p.x - originalCamera[0], p.y - originalCamera[1], p.z - originalCamera[2]) < .01 &&
+        runtime.machinery.scene.source.entities.getById('machinery:' + id)?.isShowing === false;
+    }, { originalCamera, id: machine.id });
+    assert.deepEqual(await record(machine.id), original);
+    return { visibleViews: ['machinery'], machineCentered: true, previousCameraAndWorkbenchRestored: true, savedRecordPreserved: true };
   });
   await check('three-kinds-atomic-create-and-required-identity', async () => {
     for (const [index, kind] of ['crane', 'pile', 'excavator'].entries()) {
@@ -176,7 +258,7 @@ try {
     assert.equal(await page.locator('.management-studio:not(.workbench-account-panel)').count(),0,'The removed nested workspace must not be mounted');
     assert.equal(await page.locator('#mg-header, #mg-workspace').count(),0);
     await page.evaluate(()=>{window.__historyAcceptanceViewer=window.__managementWorkspace.viewer;window.__historyAcceptancePanel=window.__managementWorkspace.machinery;});
-    const count=(await activeResources()).length; await openEditor(); await action('create').click(); await ready();
+    const count=(await activeResources()).length; await openEditor(); await action('create').click(); await action('manual-create').click(); await ready();
     assert.equal(await role('equipment-code').inputValue(),''); assert.equal(await page.locator('.machinery-panel').count(),1);
     await fill(role('equipment-code'),'WORKBENCH-CANCEL'); await action('cancel').click(); await ready(); assert.equal((await activeResources()).length,count);
     await action('close').click(); await page.locator('[data-dock="display"]').click();

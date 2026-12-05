@@ -99,6 +99,7 @@ import './functionCenters.css';
 import './workbenchTheme.css';
 import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentation, type ScenePresentationAction } from './scenePresentation';
+import { combinedSceneBounds, presentationOverrides, viewLayerVisible, type PresentationView } from './scenePresentationViews';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
 
@@ -113,6 +114,10 @@ let scenePresentation: ScenePresentation | undefined;
 let scenePresentationItems: readonly SceneDisplayItem[] = [];
 let scenePresentationReady = false;
 let scenePresentationError: string | undefined;
+let presentationView: PresentationView | undefined;
+let pendingPresentationView: PresentationView | undefined;
+let presentationContext: string | undefined;
+let sceneRestoreFinished = false;
 let sceneDisplayReady = false, sceneDisplayFrame = 0;
 let sceneDisplayOverrides: Record<string, boolean> = Object.create(null);
 
@@ -426,6 +431,7 @@ let selectedLocalImageryFile: File | null = null;
 let lyrTileChoices: Array<{ id: string; label: string; url: string }> = [];
 const basemapLayers = new Map<string, ImageryLayer>();
 let activeBasemapKey = "";
+let presentationBasemapKey: string | undefined;
 let customBasemapSignature = "";
 let lastBasemapErrorNotice = 0;
 let tileImageryReleasePatched = false;
@@ -451,9 +457,10 @@ type InternalTileImagery = { readyImagery?: InternalImagery; loadingImagery?: In
 type InternalGlobe = { _surface?: { _levelZeroTiles?: Array<{ data?: { imagery?: InternalTileImagery[] } }> } };
 
 function applyBasemapVisibility() {
+  const visibleKey = presentationBasemapKey ?? activeBasemapKey;
   for (const [key, layer] of basemapLayers) {
     if (layer.isDestroyed()) continue;
-    const active = activeBasemapKey !== "none" && key === activeBasemapKey;
+    const active = key === visibleKey;
     const targetAlpha = active ? 1 : 0;
     if (layer.alpha !== targetAlpha) layer.alpha = targetAlpha;
     // Until the idempotent release guard is installed, alpha switching keeps
@@ -555,47 +562,37 @@ function retireBasemapLayer(layer: ImageryLayer, onRetired?: () => void) {
   viewer.scene.requestRender();
 }
 
-function activateBasemap(key: string, create: () => ImageryProvider, replace = false, onRetired?: () => void) {
+function cacheBasemapLayer(key: string, create: () => ImageryProvider, replace = false, onRetired?: () => void) {
   let existing = basemapLayers.get(key);
   if (existing?.isDestroyed()) {
     basemapLayers.delete(key);
     existing = undefined;
   }
-  if (!replace && existing) {
-    activeBasemapKey = key;
-    applyBasemapVisibility();
-    viewer.scene.requestRender();
-    if (digitalTwinSyncReady) scheduleDigitalTwinSync();
-    return existing;
-  }
+  if (!replace && existing) return;
 
   const nextLayer = viewer.imageryLayers.addImageryProvider(create());
   basemapLayers.set(key, nextLayer);
-  activeBasemapKey = key;
-  applyBasemapVisibility();
   if (existing) retireBasemapLayer(existing, onRetired);
   else if (onRetired) queueMicrotask(onRetired);
-  viewer.scene.requestRender();
-  if (digitalTwinSyncReady) scheduleDigitalTwinSync();
-  return nextLayer;
 }
 
-function activateDynamicBasemap(key: "custom" | "local", provider: ImageryProvider, onRetired?: () => void) {
+function cacheDynamicBasemap(key: "custom" | "local", provider: ImageryProvider, onRetired?: () => void) {
   const existing = basemapLayers.get(key);
   const sameProvider = existing && !existing.isDestroyed() && existing.imageryProvider === provider;
-  return activateBasemap(key, () => provider, Boolean(existing && !sameProvider), onRetired);
+  cacheBasemapLayer(key, () => provider, Boolean(existing && !sameProvider), onRetired);
 }
 
 function replaceLocalImagery(result: LocalImageryResult) {
   const previous = localImagery;
   try {
-    activateDynamicBasemap("local", result.provider, previous && previous !== result ? previous.dispose : undefined);
-    localImagery = result;
-    if (digitalTwinSyncReady) scheduleDigitalTwinSync();
+    cacheDynamicBasemap("local", result.provider, previous && previous !== result ? previous.dispose : undefined);
   } catch (error) {
     result.dispose();
     throw error;
   }
+  localImagery = result;
+  setBasemap("local");
+  refreshPresentationBasemapOptions();
 }
 
 function clearLocalImagery(): void {
@@ -603,18 +600,20 @@ function clearLocalImagery(): void {
   localImagery = null; basemapLayers.delete("local");
   if (layer) retireBasemapLayer(layer, previous?.dispose);
   else previous?.dispose();
+  if (presentationBasemapKey === "local") setBasemap("satellite", true);
+  refreshPresentationBasemapOptions();
   if (digitalTwinSyncReady) scheduleDigitalTwinSync();
 }
 
-function setBasemap(kind: string) {
+function setBasemap(kind: string, presentation = false) {
   if (kind === "street") {
-    activateBasemap("street", () => monitorBasemap(new UrlTemplateImageryProvider({
+    cacheBasemapLayer("street", () => monitorBasemap(new UrlTemplateImageryProvider({
       url: "/__basemap/osm/{z}/{y}/{x}",
       credit: "Tiles © Esri; © OpenStreetMap contributors",
       maximumLevel: 19,
     }), "街道底图"));
   } else if (kind === "satellite") {
-    activateBasemap("satellite", () => monitorBasemap(new UrlTemplateImageryProvider({
+    cacheBasemapLayer("satellite", () => monitorBasemap(new UrlTemplateImageryProvider({
       url: "/__basemap/esri/{z}/{y}/{x}",
       credit: "Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
       maximumLevel: 19,
@@ -625,27 +624,55 @@ function setBasemap(kind: string) {
     if (!config) return;
     const signature = JSON.stringify(config);
     const existing = basemapLayers.get("custom");
-    if (signature === customBasemapSignature && existing && !existing.isDestroyed()) {
-      activateBasemap("custom", () => existing.imageryProvider);
-      return;
+    if (signature !== customBasemapSignature || !existing || existing.isDestroyed()) {
+      const provider = monitorBasemap(new UrlTemplateImageryProvider({
+        url: customBasemapTemplate(config),
+        credit: config.credit,
+        maximumLevel: Math.max(0, Math.min(30, config.maximumLevel)),
+      }), "自定义底图");
+      cacheDynamicBasemap("custom", provider);
+      customBasemapSignature = signature;
     }
-    const provider = monitorBasemap(new UrlTemplateImageryProvider({
-      url: customBasemapTemplate(config),
-      credit: config.credit,
-      maximumLevel: Math.max(0, Math.min(30, config.maximumLevel)),
-    }), "自定义底图");
-    activateDynamicBasemap("custom", provider);
-    customBasemapSignature = signature;
   } else if (kind === "local" && localImagery) {
-    activateDynamicBasemap("local", localImagery.provider);
-  } else if (kind === "none") {
-    activeBasemapKey = "none";
-    applyBasemapVisibility();
-    viewer.scene.requestRender();
-  }
-  if (digitalTwinSyncReady) scheduleDigitalTwinSync();
+    cacheDynamicBasemap("local", localImagery.provider);
+  } else if (kind !== "none") return;
+  // Library restores and saves use the workbench selection, even during a display session.
+  if (presentation) presentationBasemapKey = kind;
+  else activeBasemapKey = kind;
+  applyBasemapVisibility();
+  viewer.scene.requestRender();
+  if (!presentation && digitalTwinSyncReady) scheduleDigitalTwinSync();
 }
-setBasemap("street");
+
+function refreshPresentationBasemapOptions() {
+  if (!presentationBasemapKey || !scenePresentation) return;
+  const options = [...$<HTMLSelectElement>("#basemap").options]
+    .filter(option => (option.value !== "local" || localImagery) && (option.value !== "custom" || savedCustomBasemap()))
+    .map(option => ({ value: option.value, label: option.label }));
+  scenePresentation.setBasemapOptions(presentationBasemapKey, options);
+}
+
+function changePresentationBasemap(kind: string) {
+  try { setBasemap(kind, true); }
+  catch (error) { toast(error instanceof Error ? error.message : String(error), true); }
+  refreshPresentationBasemapOptions();
+}
+
+function setPresentationBasemapOpen(open: boolean) {
+  if (open) changePresentationBasemap("satellite");
+  else {
+    presentationBasemapKey = undefined;
+    if (activeBasemapKey === "street" && !basemapLayers.has("street")) setBasemap("street");
+    else {
+      applyBasemapVisibility();
+      viewer.scene.requestRender();
+    }
+  }
+}
+const startOnDisplay = new URLSearchParams(window.location.search).get("screen") === "display";
+// A direct display launch can defer the workbench's default street provider until return.
+if (startOnDisplay) activeBasemapKey = "street";
+else setBasemap("street");
 viewer.scene.globe.baseColor = Color.fromCssColorString("#17243a");
 viewer.scene.globe.depthTestAgainstTerrain = true;
 // Request the next globe/imagery level sooner than Cesium's default. This is
@@ -1479,9 +1506,10 @@ try {
   }
 }
 
-function sandTableBoundingSphere() {
+function visibleImportBounds(modelsOnly = false) {
   const spheres: BoundingSphere[] = [];
   for (const item of imports) {
+    if (modelsOnly && item.kind !== 'Model' && item.kind !== '3D Tiles') continue;
     if (!isImportDisplayed(item)) continue;
     const resource = item.resource as { isDestroyed?: () => boolean; boundingSphere?: BoundingSphere };
     try {
@@ -1505,7 +1533,7 @@ function sandTableBoundingSphere() {
 }
 
 function sandTableProjectArea() {
-  const sphere = sandTableBoundingSphere();
+  const sphere = visibleImportBounds();
   if (!sphere) return undefined;
   const center = Cartographic.fromCartesian(sphere.center);
   if (
@@ -1540,7 +1568,7 @@ function focusSandTableScene(mode: SandTableFocusMode) {
     });
     return;
   }
-  const sphere = sandTableBoundingSphere();
+  const sphere = visibleImportBounds();
   if (!sphere) {
     const fallback = [...imports].reverse().find((item) => isImportDisplayed(item));
     if (fallback) locateImport(fallback);
@@ -3548,10 +3576,66 @@ function setWorkbenchDock(mode: 'display' | 'editor'): void {
 function publishScenePresentation(): void {
   const snapshot = managementWorkspace?.ui.getSnapshot();
   const projectName = snapshot?.projects.find(project => project.id === snapshot.projectId)?.name ?? '当前工程';
-  scenePresentation?.setSnapshot({ projectName, items: scenePresentationItems, overrides: sceneDisplayOverrides, ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
+  scenePresentation?.setSnapshot({ projectName, items: scenePresentationItems, view: presentationView,
+    overrides: presentationOverrides(presentationView, sceneDisplayOverrides, scenePresentationItems),
+    ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
+}
+
+function applyPresentationView(view: PresentationView | undefined): void {
+  presentationView = view;
+  undergroundPipelines?.setPresentationVisible(viewLayerVisible(view, 'pipelines'));
+  managementWorkspace?.setMachineryPresentationVisible(viewLayerVisible(view, 'machinery'));
+  for (const layer of imports) if (layer.kind === 'Model' || layer.kind === '3D Tiles') applyImportDisplay(layer);
+  viewer.scene.requestRender();
+  publishScenePresentation();
+}
+
+function clearPresentationView(): void {
+  pendingPresentationView = undefined;
+  presentationContext = undefined;
+  if (!presentationView) return;
+  applyPresentationView(undefined);
+  projectLibrary?.endPresentationCamera();
+}
+
+function focusPresentationView(): void {
+  const view = pendingPresentationView;
+  if (!view || !sceneRestoreFinished || !scenePresentation?.isOpen || viewer.scene.mode === SceneMode.MORPHING) return;
+  if (presentationContext && presentationContext !== getSceneLibraryContextKey()) { clearPresentationView(); return; }
+  presentationContext = getSceneLibraryContextKey();
+  projectLibrary?.beginPresentationCamera();
+  viewer.camera.cancelFlight();
+  if (view !== presentationView) applyPresentationView(view);
+  if (view === 'pipelines' && undergroundPipelines?.loadingPlans) return;
+  pendingPresentationView = undefined;
+
+  let bounds: BoundingSphere | undefined;
+  if (view === 'pipelines') bounds = combinedSceneBounds(undergroundPipelines?.getPresentationBounds() ?? []);
+  else if (view === 'machinery') bounds = combinedSceneBounds(managementWorkspace?.getMachineryPresentationBounds() ?? []);
+  else bounds = visibleImportBounds(true);
+  if (!bounds) {
+    const target = { pipelines: '已载入的地下管线', machinery: '已布置的机械', overview: '已载入的倾斜摄影或结构模型' }[view];
+    toast(`已切换图层，当前没有可定位的${target}。`);
+    return;
+  }
+  viewer.camera.flyToBoundingSphere(bounds, {
+    duration: .85, offset: new HeadingPitchRange(viewer.camera.heading, CesiumMath.toRadians(view === 'machinery' ? -28 : -42), Math.max(25, bounds.radius * 4)),
+  });
+}
+
+function selectPresentationView(view: PresentationView): void {
+  if (!scenePresentation?.isOpen) return;
+  if (managementWorkspace?.getWorkbenchMachineryState().actorId) presentationContext = getSceneLibraryContextKey();
+  pendingPresentationView = view;
+  if (!sceneRestoreFinished) {
+    toast('正在恢复工程资料，完成后将切换到所选视角。');
+    return;
+  }
+  focusPresentationView();
 }
 
 function openPresentationAction(action: ScenePresentationAction): void {
+  pendingPresentationView = undefined;
   if (action === 'home') { document.getElementById('homeView')?.click(); return; }
   scenePresentation?.close(false);
   if (action === 'import') {
@@ -3709,6 +3793,9 @@ function syncSceneDisplay(): void {
     edit: () => { markupTools?.assertCanSelectDisplayObject(object.id); if (openExistingEditor('markup')) markupTools?.selectDisplayObject(object.id); } });
   scenePresentationItems = items;
   sceneDisplayPanel.setContext(state?.projectId ?? 'workbench-local', state?.actorId, items);
+  if (presentationContext && presentationContext !== getSceneLibraryContextKey()) clearPresentationView();
+  if (pendingPresentationView && !presentationContext && state?.actorId) presentationContext = getSceneLibraryContextKey();
+  if (pendingPresentationView) focusPresentationView();
   publishScenePresentation();
   for (const layer of imports) applyImportDisplay(layer);
   applyPendingCadDisplay();
@@ -3787,7 +3874,9 @@ function getPhotogrammetryContextKey(): string {
   return `${photogrammetryContextRevision}:${fingerprint}`;
 }
 function isImportDisplayed(layer: ImportRecord): boolean {
-  return isImportAllowed(layer) && (sceneDisplayOverrides[`layer:${layer.id}`] ?? layer.visible);
+  const themed = layer.kind === 'Model' ? viewLayerVisible(presentationView, 'structure')
+    : layer.kind === '3D Tiles' ? viewLayerVisible(presentationView, 'photography') : undefined;
+  return isImportAllowed(layer) && (themed ?? sceneDisplayOverrides[`layer:${layer.id}`] ?? layer.visible);
 }
 function applyImportDisplay(layer: ImportRecord): void {
   const resource = layer.resource as {show:boolean;isDestroyed?:()=>boolean};
@@ -3872,12 +3961,35 @@ scenePresentation = new ScenePresentation(document.getElementById('app')!, {
     return true;
   },
   onAction: openPresentationAction,
+  onView: selectPresentationView,
+  onBasemapChange: changePresentationBasemap,
   onOpenChange: open => {
+    if (!open) clearPresentationView();
+    setPresentationBasemapOpen(open);
     if (!open) { const restore = restorePresentationWorkbench; restorePresentationWorkbench = undefined; restore?.(); }
     requestAnimationFrame(() => { if (!viewer.isDestroyed()) { viewer.resize(); viewer.scene.requestRender(); } });
   },
   onError: message => toast(message, true),
 });
+// A deferred camera request must yield to a map gesture or an explicit object locate.
+const presentationNavigationEvents = new AbortController();
+const cancelPendingView = () => { pendingPresentationView = undefined; };
+// morphStart precedes Cesium's coordinate-system change. Let the requested
+// map mode start from the workbench camera, then recapture it in the new mode.
+const stopPresentationMorphStart = viewer.scene.morphStart.addEventListener(() => {
+  if (!presentationView) return;
+  projectLibrary?.endPresentationCamera();
+  pendingPresentationView ??= presentationView;
+});
+const stopPresentationMorphComplete = viewer.scene.morphComplete.addEventListener(focusPresentationView);
+onPageDispose(() => { stopPresentationMorphStart(); stopPresentationMorphComplete(); });
+for (const event of ['pointerdown', 'wheel', 'keydown']) {
+  viewer.canvas.addEventListener(event, cancelPendingView, { passive: true, signal: presentationNavigationEvents.signal });
+}
+scenePresentation.root.addEventListener('click', event => {
+  if ((event.target as Element).closest('[data-sp-object]')) cancelPendingView();
+}, { capture: true, signal: presentationNavigationEvents.signal });
+onPageDispose(() => presentationNavigationEvents.abort());
 const presentationEntry = document.createElement('button');
 presentationEntry.type = 'button'; presentationEntry.id = 'openScenePresentation';
 presentationEntry.className = 'function-center-action presentation-entry';
@@ -3903,12 +4015,15 @@ void projectLibrary.catalogueReady.then(() => {
   publishScenePresentation();
 });
 // Show the presentation immediately; large model restores continue in the original background flow.
-if (new URLSearchParams(window.location.search).get('screen') === 'display') scenePresentation.open();
+if (startOnDisplay && !scenePresentation.open()) setBasemap(activeBasemapKey);
 void sceneLibraryStartup.then(() => {
+  sceneRestoreFinished = true;
+  focusPresentationView();
   publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
 }).catch(error => {
+  pendingPresentationView = undefined;
   scenePresentationError = `场景资料读取失败：${error instanceof Error ? error.message : String(error)}`;
   publishScenePresentation();
   toast(scenePresentationError, true);

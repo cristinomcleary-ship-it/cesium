@@ -109,6 +109,22 @@ test('replacement preserves visibility and destroys the prior owned primitive on
   } finally { h.scene.destroy(); h.primitives.destroy(); }
 });
 
+test('pipeline presentation reveals saved-hidden pipes through the globe, including late nodes, then restores both user settings', async () => {
+  const h = harness(), a = await preparePipelineNode(plan('a'), 'a'), b = await preparePipelineNode(plan('b'), 'b');
+  try {
+    h.scene.setXray(false); h.scene.put(a); h.scene.setVisible('a', false);
+    h.scene.setPresentationVisible(true);
+    assert.equal(a.primitive.show, true); assert.equal(a.primitive.appearance!.translucent, true);
+    h.scene.put(b); assert.equal(b.primitive.appearance!.translucent, true);
+    const release = h.scene.suspend(); assert.deepEqual(h.scene.getPresentationBounds(), []);
+    release(); assert.deepEqual(h.scene.getPresentationBounds(), [a.bounds, b.bounds]);
+    h.scene.setPresentationVisible(false); assert.equal(b.primitive.show, false);
+    h.scene.setPresentationVisible(undefined);
+    assert.equal(a.primitive.show, false); assert.equal(b.primitive.show, true);
+    assert.equal(b.primitive.appearance!.translucent, false); assert.equal(h.unrelated.show, true);
+  } finally { h.scene.destroy(); h.primitives.destroy(); }
+});
+
 test('aggregate admission counts retained geometry, credits replacements, and leaves existing nodes intact on overflow', () => {
   const h = harness(), base = plan();
   // A CPU-only primitive stands in for already prepared GPU geometry; its retained vertex cost is real metadata.

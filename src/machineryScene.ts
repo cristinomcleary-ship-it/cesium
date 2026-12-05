@@ -91,6 +91,7 @@ export class MachineryScene {
   private readonly visibilityChanged = () => { if (typeof document !== 'undefined' && document.hidden) this.finishTransitions(); };
   /** Presentation-only overrides; never written into resource machinery metadata. */
   private readonly displayVisibility = new Map<string, boolean>();
+  private presentationVisible?: boolean;
   private draft?: Draft;
   private projectId = '';
   private canView = true;
@@ -175,7 +176,28 @@ export class MachineryScene {
   }
 
   private isDisplayed(recordId: string, state: MachineryState): boolean {
-    return this.displayVisibility.get(recordId) ?? state.visible;
+    return this.presentationVisible ?? this.displayVisibility.get(recordId) ?? state.visible;
+  }
+
+  setPresentationVisible(value: boolean | undefined): void {
+    if (this.disposed || this.presentationVisible === value) return;
+    this.presentationVisible = value;
+    this.reconcile();
+  }
+
+  getPresentationBounds(): BoundingSphere[] {
+    if (this.disposed || !this.enabled || !this.canView) return [];
+    const bounds: BoundingSphere[] = [];
+    for (const { id } of this.saved.values()) {
+      const state = this.stateFor(id);
+      if (!state || !this.isDisplayed(id, state) || this.errors.has(id)) continue;
+      const { longitude, latitude, height } = state.placement;
+      const p = state.parameters;
+      const modelHeight = p.overall_height_m ?? p.total_height_m ?? 10;
+      const extent = Math.max(1, modelHeight, p.boom_length_m ?? 0, p.outrigger_lateral_m ?? 0, p.outrigger_longitudinal_m ?? 0);
+      bounds.push(new BoundingSphere(Cartesian3.fromDegrees(longitude, latitude, height + modelHeight / 2), extent));
+    }
+    return bounds;
   }
 
   async preview(recordId: string, value: MachineryState, asset?: LoadedMachineryAsset): Promise<void> {

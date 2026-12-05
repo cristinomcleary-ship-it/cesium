@@ -371,6 +371,8 @@ export class ManagementWorkspace {
     if (signature !== this.fieldVisibilitySignature) { this.fieldVisibilitySignature = signature; this.queueFieldUpdate(); }
   }
   locateRailDisplayObject(id: string) { return this.railSafety.locateDisplayObject(id); }
+  getMachineryPresentationBounds() { return this.machinery.getPresentationBounds(); }
+  setMachineryPresentationVisible(value: boolean | undefined) { this.machinery.setPresentationVisible(value); }
   selectRailDisplayObject(kind: string, id: string) { this.railSafety.selectDisplayObject(kind, id); }
 
   /** Root workbench navigation must not abandon an unsaved mechanical placement. */

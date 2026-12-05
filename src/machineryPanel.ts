@@ -73,6 +73,7 @@ export class MachineryPanel {
   private selectedId = "";
   private selectedRevision = 0;
   private creating = false;
+  private quickPlacement = false;
   private identity: MachineryResourceIdentity = { equipmentCode: "", name: "", manageSensors: false };
   private asset?: Asset;
   private draft?: Draft;
@@ -101,6 +102,16 @@ export class MachineryPanel {
       <div class="mp-content">
         <div class="mp-resource-picker"><label class="mp-label">已登记机械<select data-role="resource" aria-label="选择机械资源"></select></label><button type="button" data-action="create">新增机械</button></div>
         <p class="mp-help" data-role="empty">选择已有机械，或新增机械。</p>
+        <fieldset data-role="quick-create" hidden><legend>新增机械</legend>
+          <label class="mp-label">机械名称<input data-role="quick-name" maxlength="120" required placeholder="输入机械名称"></label>
+          <label class="mp-label">机械类型<select data-role="quick-asset"><option value="">请选择机械类型</option></select></label>
+          <div class="mp-actions">
+            <button type="button" data-action="resume-placement" hidden>在图上点选位置</button>
+            <button type="button" data-action="pause-placement" hidden>取消点选</button>
+            <button type="button" data-action="manual-create">手动输入坐标与配置</button>
+          </div>
+        </fieldset>
+        <div data-role="full-editor">
         <div class="mp-actions"><button type="button" data-action="pose-history">姿态记录 / 导出过程表</button></div>
         <fieldset data-role="identity"><legend>1 · 指定机械识别号</legend>
           <label class="mp-label">机械识别号<input data-role="equipment-code" maxlength="120" required placeholder="如 QZ-001，每台机械一个识别号"></label>
@@ -143,6 +154,7 @@ export class MachineryPanel {
           <p class="mp-help" data-role="sensor-choice-help">不接收现场传感器数据，机械姿态由手动参数确定。</p>
           <div data-role="sensor-settings" hidden></div>
         </fieldset>
+        </div>
         <p class="mp-status" data-role="status" role="status" aria-live="polite">选择机械资源后编辑。</p>
         <div class="mp-confirm" data-role="confirm" hidden><p data-role="confirm-text"></p><div class="mp-actions"><button type="button" data-action="confirm-discard">放弃草稿并继续</button><button type="button" data-action="keep-editing">继续编辑</button></div></div>
       </div>
@@ -195,7 +207,11 @@ export class MachineryPanel {
       presetView: signal => this.scene.flyTo(this.selectedId, signal),
     });
     const assetSelect = this.find<HTMLSelectElement>('[data-role="asset"]');
-    for (const entry of MACHINERY_CATALOG) assetSelect.add(new Option(entry.name, entry.id));
+    const quickAsset = this.find<HTMLSelectElement>('[data-role="quick-asset"]');
+    for (const entry of MACHINERY_CATALOG) {
+      assetSelect.add(new Option(entry.name, entry.id));
+      quickAsset.add(new Option(entry.name, entry.id));
+    }
     const signal = this.events.signal;
     this.root.addEventListener("click", event => {
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-action]");
@@ -206,10 +222,16 @@ export class MachineryPanel {
       if (!this.requestDiscard(() => { void this.selectResource(id); }, "切换机械资源会放弃当前未保存修改。")) this.find<HTMLSelectElement>('[data-role="resource"]').value = this.selectedId;
     }, { signal });
     assetSelect.addEventListener("change", () => { void this.changeAsset(assetSelect.value as MachineryState["assetId"]); }, { signal });
+    quickAsset.addEventListener("change", () => { void this.selectPlacementAsset(quickAsset.value); }, { signal });
     this.root.addEventListener("input", event => {
       const input = event.target as HTMLInputElement;
       if (!this.editable || this.busy || this.loading) return;
-      if (input.dataset.role === "equipment-code" || input.dataset.role === "equipment-name") {
+      if (input.dataset.role === "quick-name" && this.quickPlacement) {
+        this.identity.name = input.value;
+        this.dirty = true;
+        if (!input.value.trim() && this.picking) this.cancelPicking();
+        this.updateControls();
+      } else if (input.dataset.role === "equipment-code" || input.dataset.role === "equipment-name") {
         if (input.dataset.role === "equipment-code") this.identity.equipmentCode = input.value;
         else this.identity.name = input.value;
         this.dirty = true; this.updateControls();
@@ -276,6 +298,8 @@ export class MachineryPanel {
     if (this.root.parentElement !== host) host.append(this.root);
   }
   locate(recordId: string) { return this.scene.flyTo(recordId); }
+  getPresentationBounds() { return this.scene.getPresentationBounds(); }
+  setPresentationVisible(value: boolean | undefined) { this.scene.setPresentationVisible(value); }
   private get editable() { return this.context.canEdit && this.context.canView && this.context.active && this.opened && !this.destroyed; }
   private find<T extends Element>(selector: string): T {
     const element = this.root.querySelector<T>(selector);
@@ -313,7 +337,7 @@ export class MachineryPanel {
       if (state) this.capture?.observeState(this.selectedId, state, this.asset);
     }
     this.asset = undefined; this.draft = undefined; this.editOrder = [];
-    this.creating = false; this.identity = { equipmentCode: "", name: "", manageSensors: false };
+    this.creating = false; this.quickPlacement = false; this.identity = { equipmentCode: "", name: "", manageSensors: false };
     if (!this.record()) this.selectedId = "";
     this.pendingAction = undefined; this.find<HTMLElement>('[data-role="confirm"]').hidden = true;
   }
@@ -369,18 +393,35 @@ export class MachineryPanel {
     if (this.destroyed || !this.context.canView || !this.context.canEdit || !this.context.active || this.busy || !this.options.createResource) return;
     if (!this.opened) this.options.onOpenChange?.(true);
     this.opened = true; this.root.hidden = false;
-    this.requestDiscard(() => { void this.beginNew(); }, "新增机械会放弃当前未保存修改。");
+    this.requestDiscard(() => this.beginNew(), "新增机械会放弃当前未保存修改。");
   }
-  private async beginNew(): Promise<void> {
+  private beginNew() {
     this.clearDraft();
-    this.creating = true; this.selectedId = `equipment:${crypto.randomUUID()}`; this.selectedRevision = 0;
+    this.creating = true; this.quickPlacement = true; this.selectedId = `equipment:${crypto.randomUUID()}`; this.selectedRevision = 0;
     this.draft = { schemaVersion: 1, assetId: MACHINERY_CATALOG[0].id, assetVersion: MACHINERY_ASSET_VERSION, proportional: true, parameters: {}, visible: true };
     this.positionSource = "尚未设置位置";
+    this.find<HTMLInputElement>('[data-role="quick-name"]').value = "";
+    this.find<HTMLSelectElement>('[data-role="quick-asset"]').value = "";
     this.options.onSelectionChange?.(""); this.renderResources(); this.renderEditor();
-    const id = this.selectedId;
-    await this.loadAsset(this.draft.assetId, false);
-    if (!this.creating || this.selectedId !== id) return;
-    this.message("请先填写机械识别号，再选择种类、输入参数与位置，最后选择是否管理现场传感器数据。保存前不会生成台账。");
+    this.message("输入名称，选择机械类型后在图上点选站位。");
+    this.find<HTMLInputElement>('[data-role="quick-name"]').focus();
+  }
+  private async selectPlacementAsset(value: string) {
+    if (!this.quickPlacement || !this.editable || !this.draft || this.busy || !this.identity.name.trim()) return;
+    this.cancelPicking();
+    const entry = MACHINERY_CATALOG.find(item => item.id === value);
+    this.asset = undefined;
+    if (!entry) { this.updateControls(); return; }
+    this.draft.assetId = entry.id; this.dirty = true;
+    if (await this.loadAsset(entry.id, false)) this.startPicking();
+    else if (this.quickPlacement && !this.loading && this.draft?.assetId === entry.id) this.find<HTMLSelectElement>('[data-role="quick-asset"]').value = "";
+  }
+  private async openManualCreation() {
+    if (!this.quickPlacement || !this.editable || !this.draft || this.busy || this.loading) return;
+    this.cancelPicking(); this.quickPlacement = false;
+    this.renderResources(); this.renderEditor();
+    if (!this.asset && !await this.loadAsset(this.draft.assetId, false)) return;
+    this.message("填写识别号、施工分类与站位后，可保存机械配置。");
     this.find<HTMLInputElement>('[data-role="equipment-code"]').focus();
   }
   close(): boolean {
@@ -463,7 +504,9 @@ export class MachineryPanel {
     for (const record of this.records()) select.add(new Option((record.equipmentCode ? `${record.equipmentCode} · ` : "") + record.name + (savedState(record) ? " · 已放置" : " · 待配置"), record.id));
     if (this.creating) select.add(new Option("正在新增机械（未保存）", this.selectedId));
     select.value = this.selectedId;
-    this.find<HTMLElement>('[data-role="empty"]').textContent = this.creating ? "新增草稿：填写下方四项后一次保存。取消不会留下空台账。" : this.records().length ? "选择机械后可编辑配置，删除机械会同步移除场景目录中的对应项。" : "当前项目没有机械，点击“新增机械”开始配置。";
+    const help = this.find<HTMLElement>('[data-role="empty"]');
+    if (this.creating) help.textContent = this.draft?.placement ? "站位已选定，尚未保存。可调整机械参数，选择施工分类后保存。" : "保存前可取消本次新增。";
+    else help.textContent = this.records().length ? "选择机械后可编辑配置，删除机械会同步移除场景目录中的对应项。" : "当前项目没有机械，点击“新增机械”开始配置。";
   }
   private renderMode() {
     this.find<HTMLInputElement>('[data-role="proportional"]').checked = this.draft?.proportional ?? true;
@@ -524,6 +567,14 @@ export class MachineryPanel {
     const available = !!this.asset && !!this.draft;
     const write = this.editable && !this.busy && !this.loading;
     const identified = !!this.identity.equipmentCode.trim();
+    this.root.dataset.quickPlacement = String(this.quickPlacement);
+    this.find<HTMLElement>('[data-role="full-editor"]').hidden = this.quickPlacement;
+    const quick = this.find<HTMLFieldSetElement>('[data-role="quick-create"]');
+    quick.hidden = !this.quickPlacement; quick.disabled = !write;
+    this.find<HTMLSelectElement>('[data-role="quick-asset"]').disabled = !this.identity.name.trim();
+    this.find<HTMLButtonElement>('[data-action="resume-placement"]').hidden = !this.asset || this.picking || !this.identity.name.trim();
+    this.find<HTMLButtonElement>('[data-action="pause-placement"]').hidden = !this.picking;
+    this.find<HTMLButtonElement>('[data-action="save"]').hidden = this.quickPlacement;
     this.find<HTMLFieldSetElement>('[data-role="identity"]').disabled = !write || !this.draft;
     this.find<HTMLFieldSetElement>('[data-role="machine-type"]').disabled = !write || !available || !identified;
     this.find<HTMLFieldSetElement>('[data-role="editor"]').disabled = !write || !available || !identified;
@@ -724,13 +775,13 @@ export class MachineryPanel {
         this.displayedPreview = { id: this.selectedId, state: copy(this.draft as MachineryState) };
         this.capture.observeState(this.selectedId, this.displayedPreview.state, this.asset);
         this.options.onPreviewChange?.(this.selectedId, copy(this.draft as MachineryState));
-        this.message("正在显示未保存预览。点击“保存机械配置”保留修改。");
+        this.message(this.creating ? "机械已放置，尚未保存。可调整参数，选择施工分类后点击“保存并创建机械”。" : "正在显示未保存预览。点击“保存机械配置”保留修改。");
       }
     } catch (error) { if (token === this.previewGeneration && generation === this.generation) this.message("预览未更新：" + errorText(error), true); }
     this.updateControls();
   }
   private startPicking() {
-    if (!this.editable || !this.asset || !this.draft || this.busy) return;
+    if (!this.editable || !this.asset || !this.draft || this.busy || this.loading || this.picking || this.pendingAction || (this.quickPlacement && !this.identity.name.trim())) return;
     this.setPicking(true); this.updateControls(); this.message("请在场景中点击地表位置；按 Esc 或取消点选退出。");
     const generation = this.generation;
     this.scene.beginPick(point => {
@@ -739,6 +790,14 @@ export class MachineryPanel {
       const headingInput = this.find<HTMLInputElement>('[data-placement="heading"]');
       this.draft.placement = { longitude: point.longitude, latitude: point.latitude, height: point.height, heading: Number.isFinite(numberValue(headingInput)) ? numberValue(headingInput) : 0 };
       this.positionSource = point.source === "model" ? (point.modelKind === "photogrammetry" ? "倾斜摄影表面拾取 · WGS84 椭球高" : "工程模型表面拾取 · WGS84 椭球高") : point.source === "terrain" ? "地形拾取 · WGS84 椭球高" : "参考椭球拾取 · 不代表实测地表高程";
+      if (this.quickPlacement) {
+        const base = "JX-" + this.selectedId.slice(-12).toUpperCase();
+        const existing = new Set(this.records().map(record => String(record.equipmentCode ?? "").trim().normalize("NFKC").toUpperCase()));
+        let code = base;
+        for (let suffix = 2; existing.has(code); suffix++) code = base + "-" + suffix;
+        this.identity.equipmentCode = code;
+        this.quickPlacement = false; this.renderResources(); this.renderEditor();
+      }
       for (const input of this.root.querySelectorAll<HTMLInputElement>("[data-placement]")) input.value = String(this.draft.placement[input.dataset.placement as keyof Placement]);
       this.dirty = true; void this.preview();
     }, () => { this.setPicking(false); if (!this.destroyed) { this.updateControls(); this.message("已取消位置点选。"); } });
@@ -796,6 +855,9 @@ export class MachineryPanel {
     if (action === "close") this.close();
     else if (action === "save") void this.save();
     else if (action === "create") this.openNew();
+    else if (action === "manual-create") void this.openManualCreation();
+    else if (action === "resume-placement") this.startPicking();
+    else if (action === "pause-placement") this.cancelPicking();
     else if (action === "pose-history") {
       this.find<HTMLDetailsElement>('[data-role="machinery-capture"]').open = true;
       const history = this.find<HTMLDetailsElement>('[data-role="pose-history"]');

@@ -79,7 +79,7 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .scene-presentation button:hover:enabled { border-color: var(--sp-cyan); color: #fff; background: linear-gradient(180deg, #195074, #10334e); }
 .scene-presentation button:active:enabled { background: #174c6c; }
 .scene-presentation button:disabled { opacity: .45; cursor: not-allowed; }
-.scene-presentation :is(button, input, a):focus-visible { outline: 2px solid #abf2ff; outline-offset: 3px; }
+.scene-presentation :is(button, input, select, a):focus-visible { outline: 2px solid #abf2ff; outline-offset: 3px; }
 .scene-presentation :is(h1, h2, p) { margin: 0; }
 .scene-presentation .workbench-icon { width: 19px; height: 19px; }
 
@@ -325,6 +325,13 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .sp-scene-caption { display: flex; gap: 10px; align-items: center; max-width: 100%; padding: 3px 8px 3px 14px; border: 1px solid #2b658480; background: #071a2eed; font-size: 12px; }
 .sp-scene-caption span { color: #81cfe5; }
 .sp-scene-caption strong { color: #cbe8f8; font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.sp-map-settings { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px 8px; max-width: 100%; }
+.sp-basemap { display: inline-flex; align-items: center; gap: 7px; margin: 0; padding-left: 9px; background: #071a2eed; color: var(--sp-muted); border: 1px solid #2b6584; font-size: 12px; white-space: nowrap; pointer-events: auto; }
+.sp-basemap select { width: auto; max-width: 13em; min-height: 36px; margin: 0; padding: 3px; font: inherit; color: var(--sp-text); background: var(--sp-surface); border: 0; cursor: pointer; }
+.sp-views { display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: min(100%, 395px); gap: 2px; }
+.scene-presentation .sp-views button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 5px 3px; border-radius: 0; background: #0a2337f5; white-space: nowrap; }
+.sp-views .workbench-icon { width: 16px; height: 16px; color: #87c2db; }
+.scene-presentation .sp-views button[aria-pressed="true"] { color: #fff; border-color: var(--sp-cyan); background: #0e4357; box-shadow: inset 0 -2px var(--sp-cyan); }
 .scene-presentation .sp-motion-toggle { flex: 0 0 auto; min-height: 32px; padding: 5px 9px; border-color: #307c9c; color: #a9e9f4; background: #0a2f46; font-size: 12px; line-height: 1.4; white-space: nowrap; }
 .scene-presentation .sp-motion-toggle[aria-pressed="false"] { color: #adc7d9; border-color: #34546a; background: #0a2032; }
 .sp-scene-actions { display: flex; flex-wrap: wrap; gap: 9px; justify-content: center; pointer-events: auto; }

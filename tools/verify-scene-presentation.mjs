@@ -112,6 +112,12 @@ try{
    const state=await page.evaluate(()=>{const root=document.querySelector('.scene-presentation'),center=document.querySelector('.sp-center'),r=center.getBoundingClientRect(),frame=document.querySelector('.sp-scene-frame').getBoundingClientRect();const x=r.left+r.width/2,y=Math.max(0,Math.min(innerHeight-10,frame.top+Math.min(65,frame.height/2)));const hit=document.elementFromPoint(x,y);return{documentWidth:document.documentElement.scrollWidth,rootWidth:root.scrollWidth,viewport:innerWidth,panelCount:document.querySelectorAll('.sp-panel').length,center:r.toJSON(),sceneHit:hit?.tagName,sceneHitClass:String(hit?.className||''),canvasHit:hit===window.__managementWorkspace.viewer.canvas,point:{x,y}};});
    assert.equal(state.panelCount,6);assert(state.documentWidth<=size.width&&state.rootWidth<=size.width,'Horizontal overflow');assert(state.canvasHit,`Center gesture point is covered: ${JSON.stringify(state)}`);
    await reachable(page.locator('.sp-header [data-sp-action="workbench"]'),'Exit button');
+   for (const selector of ['[data-sp-view="pipelines"]','[data-sp-view="machinery"]','[data-sp-view="overview"]','[data-sp-basemap]']) {
+    const control = page.locator(selector);
+    await control.evaluate(el => el.scrollIntoView({block:'center', inline:'nearest'}));
+    await reachable(control, selector, {scroll:false});
+   }
+   await setTop();
    await page.locator('[data-sp-effects]').evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));await frames();
    await reachable(page.locator('[data-sp-effects]'),'Pause particle animation',{scroll:false});await setTop();
    const decoration=await page.evaluate(()=>[...document.querySelectorAll('canvas.sp-atmosphere,svg.sp-chassis')].map(el=>({tag:el.tagName,hidden:el.getAttribute('aria-hidden'),pointerEvents:getComputedStyle(el).pointerEvents,tabIndex:el.tabIndex})));

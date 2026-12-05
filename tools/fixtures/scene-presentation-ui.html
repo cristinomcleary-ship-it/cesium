@@ -71,10 +71,13 @@
     const presentation = new ScenePresentation(document.querySelector('#fixturePresentation'), {
       beforeOpen:()=>allowed,
       onAction:action=>events.push(['action',action]),
+      onView:view=>{events.push(['view',view]);snapshot={...snapshot,view};presentation.setSnapshot(snapshot);},
+      onBasemapChange:value=>events.push(['basemap',value]),
       onOpenChange:open=>events.push(['open',open]),
       onError:message=>events.push(['error',message]),
     });
     presentation.setSnapshot(snapshot);
+    presentation.setBasemapOptions('esri', [{value:'esri',label:'Esri 卫星影像'},{value:'osm',label:'街道地图'}]);
     document.querySelector('#fixtureOpen').addEventListener('click',()=>presentation.open());
     window.spFixture = {
       presentation, events, intervals, animationProbe,

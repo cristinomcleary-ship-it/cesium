@@ -191,6 +191,31 @@ try {
     await screenshot('03-direct-presentation-pipeline');await page.locator('[data-sp-action="workbench"]').click();
     return{restoredWithoutOpeningEditor:true,pipelineOverview:1,actualPrimitiveVisible:true,pipeOnlyXray:true,locatedFromPresentation:true};
   });
+  await check('presentation-views-control-native-layers-and-preserve-pipeline-record',async()=>{
+    const originalPlan = (await plans())[0];
+    await page.locator('#returnScenePresentation').click();
+    const evidence = [];
+    for (const [view, photography, structure, pipeline] of [
+      ['pipelines', false, true, true], ['machinery', true, false, false], ['overview', true, true, false],
+    ]) {
+      const button = page.locator(`[data-sp-view="${view}"]`);
+      await button.click();
+      await page.waitForFunction(view => document.querySelector(`[data-sp-view="${view}"]`)?.getAttribute('aria-pressed') === 'true', view);
+      const layers = await page.evaluate(({photoId,modelId}) => {
+        const items = window.__managementWorkspace.safety.options.getImports();
+        return [photoId,modelId].map(id => items.find(item => item.id === id)?.resource.show);
+      }, {photoId,modelId});
+      assert.deepEqual(layers,[photography,structure]);
+      const runtime = await pipelineRuntime(planId);
+      assert.equal(runtime.objects.length,1);
+      assert.equal(runtime.objects[0].show,pipeline);
+      evidence.push({view,photography,structure,pipeline});
+    }
+    await page.locator('[data-sp-action="workbench"]').click();
+    assert.equal((await pipelineRuntime(planId)).objects[0].show,true);
+    assert.deepEqual((await plans())[0],originalPlan);
+    return evidence;
+  });
   await check('directory-edit-roundtrip-and-revision-save',async()=>{
     const row=await openDirectoryRow();await row.locator('[data-action="item-edit"]').click();await panel().waitFor({state:'visible'});
     assert.equal(await field('diameter').inputValue(),'1000');assert.equal(await field('cover').inputValue(),'1');assert.equal(await field('color-text').inputValue(),'#ffad42');assert.notEqual(await field('feature').inputValue(),'');

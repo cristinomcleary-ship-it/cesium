@@ -2,7 +2,7 @@ import type { SavedReplaySettings } from "./videoArFusion";
 import type { SavedVideoOverlaySettings } from "./videoModelOverlay";
 import {
   Cartesian3, Cesium3DTileset, Color, CzmlDataSource, GeoJsonDataSource, IonResource,
-  KmlDataSource, Matrix4, Model, UrlTemplateImageryProvider, type Viewer,
+  KmlDataSource, Matrix4, Model, UrlTemplateImageryProvider, type Camera, type SceneMode, type Viewer,
 } from "cesium";
 import { readCadImportInWorker } from "./cadImportWorkerClient";
 import type { CadLoadRegistry } from "./cadLoadRegistry";
@@ -49,6 +49,10 @@ type Draft = { id: string; name: string; kind: LibraryKind; settings: LibrarySet
 type RestoreRequest = { context: string | undefined; slot?: 'imagery' | 'video'; sequence: number };
 export type VideoOverlaySaveProgress = { phase: "uploading" | "committing"; loaded: number; total: number };
 export type VideoOverlaySchemeSummary = { id: string; name: string; updatedAt: string; active: boolean; saving: boolean; error?: string };
+type PresentationCamera = {
+  mode: SceneMode; position: Cartesian3; direction: Cartesian3; up: Cartesian3; right: Cartesian3;
+  transform: Matrix4; frustum: Camera['frustum'];
+};
 function videoSchemeName(record: Pick<LibraryRecord, "name" | "settings">): string {
   const name = record.settings.video?.schemeName;
   return record.settings.video?.mode === "cc-overlay" && typeof name === "string" && name.trim() ? name.trim() : record.name;
@@ -75,6 +79,8 @@ export class SceneLibrary {
   private viewReady = false;
   private startupViewAllowed = true;
   private lastMapView?: SceneView;
+  private presentationCamera?: PresentationCamera;
+  private restoredPresentationCamera?: PresentationCamera;
   private saveProgress = new Map<string, VideoOverlaySaveProgress>();
   private schemeRefreshGeneration = 0;
   private readonly restoreSequences = { imagery: 0, video: 0 };
@@ -90,7 +96,13 @@ export class SceneLibrary {
       if (this.pending || this.updates.size || this.drafts.size || this.photogrammetryCommits.size) { event.preventDefault(); event.returnValue = ""; }
     });
     window.addEventListener("pagehide", () => { void this.flush(true); });
-    hooks.viewer.camera.moveEnd.addEventListener(() => this.saveView());
+    hooks.viewer.camera.moveEnd.addEventListener(() => {
+      if (this.presentationCamera) return;
+      const restored = this.restoredPresentationCamera;
+      this.restoredPresentationCamera = undefined;
+      if (restored && this.cameraAt(restored)) return;
+      this.saveView();
+    });
     const camera = hooks.viewer.camera;
     const initialPosition = Cartesian3.clone(camera.positionWC), initialDirection = Cartesian3.clone(camera.directionWC), initialUp = Cartesian3.clone(camera.upWC);
     camera.moveStart.addEventListener(() => {
@@ -105,6 +117,38 @@ export class SceneLibrary {
   }
   /** A late background restore must not move a camera the user has already taken over. */
   markSceneInteraction(): void { this.startupViewAllowed = false; }
+  /** Presentation presets own the camera only until the user returns to their workbench. */
+  beginPresentationCamera(): void {
+    if (this.presentationCamera) return;
+    const { camera, scene } = this.hooks.viewer;
+    this.presentationCamera = { mode: scene.mode, position: Cartesian3.clone(camera.position), direction: Cartesian3.clone(camera.direction),
+      up: Cartesian3.clone(camera.up), right: Cartesian3.clone(camera.right), transform: Matrix4.clone(camera.transform), frustum: camera.frustum.clone() };
+  }
+  endPresentationCamera(): void {
+    const saved = this.presentationCamera;
+    if (!saved) return;
+    const { camera, scene } = this.hooks.viewer;
+    camera.cancelFlight();
+    // 2D and Columbus world coordinates are projected, not ECEF. Restore in
+    // the original reference frame, including the orthographic map extent.
+    if (scene.mode === saved.mode) {
+      camera.lookAtTransform(saved.transform);
+      Cartesian3.clone(saved.position, camera.position); Cartesian3.clone(saved.direction, camera.direction);
+      Cartesian3.clone(saved.up, camera.up); Cartesian3.clone(saved.right, camera.right);
+      camera.frustum = saved.frustum.clone();
+      this.restoredPresentationCamera = saved;
+      scene.requestRender();
+    }
+    this.presentationCamera = undefined;
+  }
+  private cameraAt(view: PresentationCamera): boolean {
+    const { camera, scene } = this.hooks.viewer;
+    return scene.mode === view.mode && Matrix4.equals(camera.transform, view.transform)
+      && Cartesian3.equalsEpsilon(camera.position, view.position, 0, 1e-6)
+      && Cartesian3.equalsEpsilon(camera.direction, view.direction, 0, 1e-12)
+      && Cartesian3.equalsEpsilon(camera.up, view.up, 0, 1e-12)
+      && Matrix4.equalsEpsilon(camera.frustum.projectionMatrix, view.frustum.projectionMatrix, 1e-12);
+  }
   /** Manual source intent wins immediately, including while a saved file is still downloading.
    * Do not clear the current decoder, active record or saved data here. */
   invalidatePendingVideoRestore(): () => boolean {
@@ -416,7 +460,7 @@ export class SceneLibrary {
     window.clearTimeout(this.cameraTimer);
     // Capture before the delayed write. A CC video camera must never replace the
     // user's map view, while selecting/saving a video still persists its record ID.
-    if (this.hooks.shouldSaveView?.() !== false) this.lastMapView = this.captureView();
+    if (!this.presentationCamera && this.hooks.shouldSaveView?.() !== false) this.lastMapView = this.captureView();
     if (!this.lastMapView) return;
     const view: SceneView = { ...this.lastMapView, activeImageryId: this.activeImageryId, activeVideoId: this.activeVideoId };
     this.cameraTimer = window.setTimeout(() => {

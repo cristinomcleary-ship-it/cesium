@@ -84,16 +84,19 @@ export class PipelineScene {
   private readonly visible = new Map<string, boolean>();
   private suspensions = 0;
   private xray = true;
+  private presentationVisible?: boolean;
   constructor(private readonly viewer: Viewer) {}
+  private isShown(key: string): boolean { return !this.suspensions && (this.presentationVisible ?? this.visible.get(key) ?? true); }
+  private get effectiveXray(): boolean { return this.presentationVisible === true || this.xray; }
   get vertices(): number { return [...this.nodes.values()].reduce((sum, node) => sum + node.vertices, 0); }
   canFit(plan: PipelinePlan, key: string): boolean { return this.vertices - (this.nodes.get(key)?.vertices ?? 0) + pipelineVertexEstimate(plan.path.length) <= PIPELINE_RENDER_VERTEX_LIMIT; }
   put(node: PipelineSceneNode): void {
     if (!this.canFit(node.plan, node.key)) { node.primitive.destroy(); throw new Error('管线累计显示顶点超过预算，请缩小路线或移除不再需要的管线。'); }
     const previous = this.nodes.get(node.key);
-    try { node.primitive.appearance = pipelineAppearance(this.xray); this.viewer.scene.primitives.add(node.primitive); }
+    try { node.primitive.appearance = pipelineAppearance(this.effectiveXray); this.viewer.scene.primitives.add(node.primitive); }
     catch (error) { if (!node.primitive.isDestroyed()) node.primitive.destroy(); throw error; }
     this.nodes.set(node.key, node);
-    node.primitive.show = !this.suspensions && (this.visible.get(node.key) ?? true);
+    node.primitive.show = this.isShown(node.key);
     if (previous) this.viewer.scene.primitives.remove(previous.primitive);
     this.viewer.scene.requestRender();
   }
@@ -103,19 +106,32 @@ export class PipelineScene {
   }
   setVisible(key: string, visible: boolean): void {
     this.visible.set(key, visible); const node = this.nodes.get(key);
-    if (node) node.primitive.show = visible && !this.suspensions; this.viewer.scene.requestRender();
+    if (node) node.primitive.show = this.isShown(key); this.viewer.scene.requestRender();
   }
   setXray(value: boolean): void {
     if (this.xray === value) return; this.xray = value;
-    for (const node of this.nodes.values()) node.primitive.appearance = pipelineAppearance(value);
+    for (const node of this.nodes.values()) node.primitive.appearance = pipelineAppearance(this.effectiveXray);
     this.viewer.scene.requestRender();
+  }
+  setPresentationVisible(value: boolean | undefined): void {
+    if (value === this.presentationVisible) return;
+    const previousXray = this.effectiveXray;
+    this.presentationVisible = value;
+    for (const [key, node] of this.nodes) {
+      node.primitive.show = this.isShown(key);
+      if (this.effectiveXray !== previousXray) node.primitive.appearance = pipelineAppearance(this.effectiveXray);
+    }
+    this.viewer.scene.requestRender();
+  }
+  getPresentationBounds(): BoundingSphere[] {
+    return [...this.nodes.values()].filter(node => node.primitive.show && node.key !== 'preview').map(node => node.bounds);
   }
   locate(key: string): void { const node = this.nodes.get(key); if (node) void this.viewer.camera.flyToBoundingSphere(node.bounds, { duration: .8 }); }
   suspend(): () => void {
     this.suspensions++; for (const node of this.nodes.values()) node.primitive.show = false;
     this.viewer.scene.requestRender(); let released = false;
     return () => { if (released) return; released = true; this.suspensions--;
-      for (const [key, node] of this.nodes) node.primitive.show = !this.suspensions && (this.visible.get(key) ?? true);
+      for (const [key, node] of this.nodes) node.primitive.show = this.isShown(key);
       this.viewer.scene.requestRender(); };
   }
   clear(): void { for (const key of [...this.nodes.keys()]) this.remove(key); }

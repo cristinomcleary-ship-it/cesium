@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { viewLayerVisible } from '../src/scenePresentationViews.ts';
 
 const source = ts.createSourceFile('main.ts', await readFile(new URL('../src/main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const names = ['applySceneDisplay', 'applyImportDisplay', 'applyPendingCadDisplay', 'isImportDisplayed', 'isImportAllowed', 'isLibraryRecordAllowed'];
 const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length);
 const code = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-function fixture() {
+function fixture(presentationView) {
   const calls = [], imports = [], pending = new Map();
   const access = { models: true, files: true, media: true }, overlay = { active: false, refreshResources: () => calls.push('ar') };
-  const host = new Function('imports', 'cadLoads', 'videoModelOverlay', 'access', 'calls', `
+  const host = new Function('imports', 'cadLoads', 'videoModelOverlay', 'access', 'calls', 'viewLayerVisible', 'presentationView', `
     let sceneDisplayOverrides = {};
     const publishScenePresentation = () => calls.push('presentation');
     const viewer = { scene: { requestRender: () => calls.push('render') } };
@@ -25,7 +26,7 @@ function fixture() {
     let photogrammetryEditor, photogrammetryEditContext;
     ${code}
     return { applySceneDisplay };
-  `)(imports, pending, overlay, access, calls);
+  `)(imports, pending, overlay, access, calls, viewLayerVisible, presentationView);
   const cad = { id: 'cad', kind: 'CAD', visible: true, resource: { show: true, geometry: { id: 'resident-gpu' } } };
   const model = { id: 'model', kind: '3D Tiles', visible: true, resource: { show: true } };
   imports.push(cad, model);
@@ -41,6 +42,16 @@ test('CAD show/hide retains the loaded resource and does not refresh unrelated s
     assert.equal(resource.show, visible); assert.equal(f.model.resource.show, true);
     assert.deepEqual(f.calls, ['presentation', 'render']);
   }
+});
+
+test('temporary photo visibility remains subordinate to model access and preserves CAD defaults', () => {
+  const f = fixture('machinery');
+  f.applySceneDisplay({ 'layer:model': false }, true);
+  assert.equal(f.model.resource.show, true);
+  f.access.models = false;
+  f.applySceneDisplay({}, true);
+  assert.equal(f.model.resource.show, false);
+  assert.equal(f.cad.resource.show, true);
 });
 
 test('CAD fast visibility applies current permissions and handles pending resources', () => {

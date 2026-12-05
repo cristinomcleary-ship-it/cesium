@@ -163,7 +163,7 @@ export class UndergroundPipelinesController {
         this.load = undefined;
         const current = this.options.getContext();
         if (this.contextKey(context) !== this.contextKey(current)) this.setContext(current);
-        else this.render();
+        else { this.render(); this.options.onChanged(); }
       }
     }
   }
@@ -340,6 +340,9 @@ export class UndergroundPipelinesController {
     available: this.renderedPlans.has(plan.id) && !this.renderErrors.has(plan.id), detail: this.renderErrors.get(plan.id) ?? (!this.renderedPlans.has(plan.id) ? '正在载入管线…' : `外径 ${plan.diameterMm} mm · 管顶埋深 ${plan.coverDepth} m · 碰撞需复核${this.referenceCurrent(plan.reference) ? '' : ' · 参考需复核'}`) })); }
   setPlanVisible(id: string, visible: boolean): void { if (this.visible[id] === visible) return; this.visible[id] = visible; this.scene.setVisible(id, visible); this.render(); }
   locatePlan(id: string): void { this.scene.locate(id); }
+  setPresentationVisible(value: boolean | undefined): void { this.scene.setPresentationVisible(value); }
+  getPresentationBounds() { return this.scene.getPresentationBounds(); }
+  get loadingPlans(): boolean { return !!this.load; }
 
   private modelSignature(): string {
     return JSON.stringify(this.options.getModels().map(({ id, version, model }) => {

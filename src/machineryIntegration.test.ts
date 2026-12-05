@@ -188,6 +188,30 @@ test('scene rejects unsupported asset versions and incomplete metadata instead o
   assert.equal(readMachineryState({ ...state('pile'), placement: { ...state('pile').placement, heading: 361 } }), undefined);
 });
 
+test('machinery presentation frames the live placement, restores personal visibility and respects revoked access', async () => {
+  const previousFetch = globalThis.fetch; globalThis.fetch = fileFetcher;
+  const fixture = viewerFixture(), scene = new MachineryScene(fixture.viewer);
+  const saved = state('crane'), record = { id: 'unit', machinery: saved };
+  const context = { projectId: 'safety:project', records: [record], canView: true, active: true };
+  try {
+    scene.setContext(context); scene.setDisplayVisibility({ unit: false });
+    scene.setPresentationVisible(true);
+    assert.equal(await scene.flyTo('unit'), true);
+    const live = structuredClone(saved); live.placement.longitude += .02;
+    scene.setLiveStates(new Map([[record.id, live]]));
+    const [bounds] = scene.getPresentationBounds();
+    near(Cesium.Math.toDegrees(Cartographic.fromCartesian(bounds.center).longitude), live.placement.longitude);
+    scene.setPresentationVisible(false);
+    assert.deepEqual(scene.getPresentationBounds(), []);
+    scene.setPresentationVisible(undefined);
+    assert.equal(scene.getDisplayVisibility(record.id), false);
+    scene.setPresentationVisible(true); scene.setContext({ ...context, canView: false });
+    assert.deepEqual(scene.getPresentationBounds(), []);
+    assert.equal(fixture.source().show, false);
+    assert.equal(saved.visible, true); assert.equal(saved.placement.longitude, 121);
+  } finally { scene.destroy(); globalThis.fetch = previousFetch; }
+});
+
 test('display overrides reveal saved-hidden machinery and survive preview, restore, sync and read-only context', async () => {
   const originalFetch = globalThis.fetch; globalThis.fetch = fileFetcher;
   const fixture = viewerFixture(), scene = new MachineryScene(fixture.viewer), model = await asset('pile');

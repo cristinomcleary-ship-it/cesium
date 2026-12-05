@@ -140,7 +140,7 @@ async function clearSimulation(){await page.evaluate(()=>{const rt=window.__mana
 async function run(){
   await check('machinery-entry-five-classes',async()=>{
     await navigate('machinery');await mp().waitFor({state:'visible'});
-    await mAction('create').click();await modelReady();
+    await mAction('create').click();await mAction('manual-create').click();await modelReady();
     await mp().locator('[data-role="equipment-code"]').fill('RANGE-UI-001');await mp().locator('[data-role="equipment-name"]').fill('施工范围浏览器验收吊机');
     await mp().locator('[data-role="asset"]').selectOption('crane');await modelReady();
     await mp().locator('[data-parameter="overall_scale"]').fill('3');
