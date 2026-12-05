@@ -19,25 +19,35 @@ const pose = { longitude: 108, latitude: 32, height: 15, heading: 42, pitch: -12
 const statuses: LiveCameraStatus[] = [];
 let connections = 0, disconnects = 0;
 let active: ReadableStreamDefaultController<Uint8Array> | undefined;
+const sources = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+let decoded = 0;
+const decode = window.createImageBitmap.bind(window);
+window.createImageBitmap = (async (...args: Parameters<typeof createImageBitmap>) => {
+  if (args[0] instanceof Blob && args[0].type === 'image/jpeg') decoded++;
+  return decode(...args);
+}) as typeof createImageBitmap;
 const originalFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
   if (!String(input).startsWith('/api/live-cameras/')) return originalFetch(input, init);
   const denied = String(input).includes('/denied/');
   if (denied) return new Response(null, { status: 403 });
+  const id = String(input).split('/').at(-2)!;
   return new Response(new ReadableStream({
     start(controller) {
       active = controller;
+      sources.set(id, controller);
       connections++;
       init?.signal?.addEventListener('abort', () => {
         disconnects++;
         if (active === controller) active = undefined;
+        if (sources.get(id) === controller) sources.delete(id);
         try { controller.close(); } catch { /* The synthetic source may have closed first. */ }
       }, { once: true });
     },
   }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=sample' } });
 };
-async function push(blueCorner: boolean) {
-  const target = active;
+async function push(blueCorner: boolean, id?: string) {
+  const target = id ? sources.get(id) : active;
   if (!target) throw Error('No viewer connected');
   const canvas = document.createElement('canvas');
   canvas.width = 96; canvas.height = 64;
@@ -53,11 +63,11 @@ async function push(blueCorner: boolean) {
   target.enqueue(new Uint8Array(await jpeg.arrayBuffer()));
   target.enqueue(new Uint8Array([13, 10]));
 }
-function pixels() {
+function pixels(samples = [[.33, .33], [.66, .33], [.33, .66], [.66, .66]]) {
   viewer.render();
   const { canvas } = viewer;
   const gl = canvas.getContext('webgl2')!;
-  return [[.33, .33], [.66, .33], [.33, .66], [.66, .66]].map(([x, y]) => {
+  return samples.map(([x, y]) => {
     const color = new Uint8Array(4);
     gl.readPixels(Math.floor(x * canvas.width), Math.floor((1 - y) * canvas.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, color);
     return [...color.slice(0, 3)];
@@ -65,6 +75,7 @@ function pixels() {
 }
 Object.assign(window, { liveTest: {
   open(id: string) { projection.open(id, pose, status => statuses.push(status)); },
+  layout(x: number, y: number, width: number, height: number) { projection.setSpatialLayout({ x, y, width, height }); },
   close() { projection.close(); },
   end() { active?.close(); },
   pan() { viewer.camera.moveRight(50); viewer.scene.requestRender(); },
@@ -74,6 +85,26 @@ Object.assign(window, { liveTest: {
       Cartesian3.fromDegrees(pose.longitude, pose.latitude, pose.height)),
   }; },
   pixels, push,
+} });
+
+const cards = [document.createElement('canvas'), document.createElement('canvas')];
+const auxiliary = new LiveCameraProjection(viewer);
+const players = [projection, auxiliary];
+Object.assign(window, { monitorTest: {
+  start() {
+    projection.open('window-a', pose, () => {}, { imageCanvas: cards[0], spatial: false, navigate: true });
+    auxiliary.open('window-b', undefined, () => {}, { imageCanvas: cards[1], spatial: false, navigate: false });
+  },
+  toggle() {
+    projection.focus();
+    projection.setSpatial(true);
+  },
+  hide() { projection.setSpatial(false); },
+  stop(index: number) { players[index].close(); },
+  stats() {
+    return { decoded, sources: [...sources.keys()], colors: cards.map(c => !c.width || !c.height ? null :
+      [...c.getContext('2d')!.getImageData(5, 5, 1, 1).data].slice(0, 3)) };
+  },
 } });
 
 viewer.scene.morphStart.addEventListener(() => {

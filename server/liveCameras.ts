@@ -5,6 +5,7 @@ import type { Plugin } from 'vite';
 import { assertSameOrigin, HttpBoundaryError, privateJson } from './httpBoundary.ts';
 import { loadLiveCameraSources, type LiveCameraSources } from './liveCameraSources.ts';
 import { revalidateManagementActor } from './management/actorContext.ts';
+import { maximumLiveCameraStreams } from '../src/liveCameraTypes.ts';
 
 export function liveCameraConfigPath() {
   return process.env.CESIUM_LIVE_CAMERA_CONFIG || join(process.env.CESIUM_DATA_DIR || join(process.cwd(), 'project-data'), 'live-cameras', 'sources.local.json');
@@ -14,7 +15,6 @@ export async function hasLiveCamera(id: string) {
 }
 
 const boundary = 'cesium-live';
-const maximumConcurrentStreams = 4;
 
 export function startLiveCameraProcess(ffmpeg: string, url: string) {
   // ffconcat supplies RTSP credentials through an anonymous pipe. Neither the
@@ -49,7 +49,7 @@ export function createLiveCameraMiddleware({
 } = {}) {
   const sessions = new Set<() => void>();
   function stream(req: IncomingMessage, res: ServerResponse, ffmpeg: string, url: string) {
-    if (sessions.size >= maximumConcurrentStreams) throw new HttpBoundaryError(429, '同时播放的监控已达上限，请稍后重试');
+    if (sessions.size >= maximumLiveCameraStreams) throw new HttpBoundaryError(429, '同时播放的监控已达上限，请稍后重试');
     const child = start(ffmpeg, url);
     let stopped = false;
     let lastData = Date.now();

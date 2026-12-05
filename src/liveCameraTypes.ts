@@ -1,3 +1,5 @@
+export const maximumLiveCameraStreams = 4;
+
 /** WGS84 longitude/latitude, ellipsoid height, Cesium heading/pitch/roll,
  * long-axis perspective field of view (degrees), and projection distance (m). */
 export type LiveCameraPose = {

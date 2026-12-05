@@ -72,6 +72,7 @@ export class ScenePresentation {
         </aside>
         <section class="sp-center" aria-label="当前三维场景">
           <div class="sp-scene-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div data-sp-camera-windows aria-label="监控画面"></div>
           <div class="sp-center-bottom">
             <div class="sp-map-settings">
               <div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div>
@@ -79,6 +80,7 @@ export class ScenePresentation {
             </div>
             <section class="sp-live-panel" data-sp-live-panel aria-label="现场摄像头" hidden>
               <label>摄像头<select data-sp-camera aria-label="现场摄像头"></select></label>
+              <label data-sp-extra-label hidden>添加画面<select data-sp-camera-extra aria-label="添加监控画面"></select></label>
               <button type="button" data-sp-camera-retry hidden>重新连接</button>
               <button type="button" data-sp-camera-setup hidden>设置机位</button>
               <span role="status" data-sp-camera-status></span>

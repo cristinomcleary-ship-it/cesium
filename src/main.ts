@@ -104,7 +104,7 @@ import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
 import { LiveCameraDisplay } from './liveCameraDisplay';
 import { LiveCameraNavigation } from './liveCameraNavigation';
-import { captureLiveCameraPose, LiveCameraProjection } from './liveCameraProjection';
+import { captureLiveCameraPose } from './liveCameraProjection';
 import { LiveCameraSetup } from './liveCameraSetup';
 
 let temporaryWorks: TemporaryWorksPanel | undefined;
@@ -4024,7 +4024,7 @@ const liveNavigation = new LiveCameraNavigation(viewer, {
     liveOwnsLibraryCamera = false;
   },
 });
-liveCameraDisplay = new LiveCameraDisplay(scenePresentation.root, new LiveCameraProjection(viewer), {
+liveCameraDisplay = new LiveCameraDisplay(scenePresentation.root, viewer, {
   ready: async () => { await sceneLibraryStartup; await readyForCameraAccount(); }, access: liveCameraAccess,
   beginCamera: () => liveNavigation.enter(),
   endCamera: () => liveNavigation.leave(),
