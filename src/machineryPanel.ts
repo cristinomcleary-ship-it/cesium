@@ -298,6 +298,7 @@ export class MachineryPanel {
     if (this.root.parentElement !== host) host.append(this.root);
   }
   locate(recordId: string) { return this.scene.flyTo(recordId); }
+  get modelEntities() { return this.scene.modelEntities; }
   getPresentationBounds() { return this.scene.getPresentationBounds(); }
   setPresentationVisible(value: boolean | undefined) { this.scene.setPresentationVisible(value); }
   private get editable() { return this.context.canEdit && this.context.canView && this.context.active && this.opened && !this.destroyed; }

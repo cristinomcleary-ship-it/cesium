@@ -147,6 +147,7 @@ export class ManagementWorkspace {
       },
     });
     this.railSafety = new RailSafetyPanel({ viewer: this.viewer, host, workbenchHost: this.workbench.panelHost,
+      machineryEntities: this.machinery.modelEntities,
       getSceneResources: this.workbench.getSceneResources,
       onDisplayChange: () => { this.workbench.onChange?.(); this.queueFieldUpdate(); }, onDisplayManager: () => this.openDisplayManager(),
       onSelectionChange: (kind, id) => { if (kind === 'machine') {this.selectedMachineryId = id || undefined;if(id)this.selectedFieldObject={kind:'resources',id};} else if(id)this.selectedFieldObject={kind:'railSafety',id}; this.queueFieldUpdate(); },

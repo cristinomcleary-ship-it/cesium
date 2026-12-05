@@ -1,7 +1,7 @@
 import {
-  CallbackProperty, Cartesian2, Cartesian3, Cartographic, ClassificationType, Color, CustomDataSource, EllipsoidTerrainProvider,
-  Entity, HeadingPitchRange, HeadingPitchRoll, HeightReference, HorizontalOrigin, LabelStyle, Math as CesiumMath, Matrix4,
-  PolygonHierarchy, PolylineOutlineMaterialProperty, SceneTransforms, ScreenSpaceEventHandler, ScreenSpaceEventType,
+  Cartesian2, Cartesian3, Cartographic, ClassificationType, Color, CustomDataSource, EllipsoidTerrainProvider,
+  Entity, type EntityCollection, HeadingPitchRange, HeadingPitchRoll, HeightReference, LabelStyle, Math as CesiumMath, Matrix4,
+  PolygonHierarchy, PolylineOutlineMaterialProperty, ScreenSpaceEventHandler, ScreenSpaceEventType,
   Transforms, VerticalOrigin, type Viewer,
 } from 'cesium';
 import { loadMachineryAsset, type LoadedMachineryAsset } from './machinery/index';
@@ -13,7 +13,7 @@ import {
 import { RailSafetyComputation } from './railSafetyComputation';
 import { assessMachineryConstruction, computeMachineryWorkRange, transformAttachedRange, type RailSafetyConstructionAssessment, type RailSafetyWorkRange } from './railSafetyMachineryRanges';
 import {
-  RAIL_SAFETY_CONSTRUCTION_LABELS, RAIL_SAFETY_MAX_VERTICES, type RailSafetyDefinition, type RailSafetyMachine,
+  RAIL_SAFETY_MAX_VERTICES, type RailSafetyDefinition, type RailSafetyMachine,
   type RailSafetyPosition, type RailSafetyPositioningResult, type RailSafetyRecord,
 } from './railSafetyTypes';
 import { validateRailSafetyDefinition, validateRailSafetyPolygon } from './railSafetyValidation';
@@ -21,6 +21,7 @@ import {
   DEFAULT_RAIL_SAFETY_DISPLAY, normalizeRailSafetyDisplay,
   type RailSafetyAreaDisplay, type RailSafetyDisplaySettings, type RailSafetyRangeColors,
 } from './railSafetyDisplay';
+import { alarmContent, alarmRipple, MachineAlarmCards } from './railSafetyAlarmGraphics';
 import { createRailSafetyEffectMaterial, isRailSafetyEffectMaterialAnimated, RailSafetyEffectRenderLoop } from './railSafetyEffects';
 import { RailSafetyFallDemo, type RailSafetyFallDemoInput, type RailSafetyFallDemoPatch, type RailSafetyFallDemoSnapshot } from './railSafetyFallDemo';
 
@@ -43,6 +44,8 @@ export type RailSafetySceneContext = {
   active: boolean; canView: boolean; sessionKey?: string; actorId?: string;
 };
 export type RailSafetySceneOptions = {
+  /** Runtime model entities are the authority for displaying their alarm annotations. */
+  machineryEntities?: EntityCollection;
   /** Host picker must exclude overlays and return a labelled surface source. */
   pickPosition?: (position: Cartesian2) => RailSafetyPick | undefined;
   onResults?: (results: RailSafetyMachineResult[]) => void;
@@ -121,18 +124,7 @@ export function simplifyRailSafetyDisplayRing(positions: RailSafetyPosition[]): 
   return indexes.map(i => positions[i]);
 }
 
-/** Wrap wide Chinese glyphs and narrower Latin glyphs without splitting alarm groups or surrogate pairs. */
-export function wrapRailSafetyAlarmText(text: string, width = 28): string {
-  return text.split('\n').map(paragraph => {
-    const lines: string[] = []; let line = '', used = 0;
-    for (const character of paragraph) {
-      const weight = /[\u0000-\u00ff]/.test(character) ? 0.55 : 1;
-      if (used + weight > width && line) { lines.push(line); line = ''; used = 0; }
-      line += character; used += weight;
-    }
-    lines.push(line); return lines.join('\n');
-  }).join('\n');
-}
+export { wrapRailSafetyAlarmText } from './railSafetyAlarmGraphics';
 
 /** Shared-Viewer display and client-side screening. It never writes business events. */
 export class RailSafetyScene {
@@ -155,6 +147,9 @@ export class RailSafetyScene {
   private entries: Entry[] = [];
   private visuals: MachineVisual[] = [];
   private results: RailSafetyMachineResult[] = [];
+  private readonly alarmResults = new Map<string, RailSafetyMachineResult>();
+  private readonly pendingAlarmVisibility = new Set<string>();
+  private readonly stopObservingMachinery?: () => void;
   private inputSignature = '';
   private signature = '';
   private generation = 0;
@@ -168,6 +163,8 @@ export class RailSafetyScene {
   private labelsVisible = true;
   private readonly fallDemo: RailSafetyFallDemo;
   private readonly effectRenderLoop: RailSafetyEffectRenderLoop;
+  private readonly alarmCards = new MachineAlarmCards();
+  private readonly reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   private fallDemoInputKey?: string;
   private fallDemoVisualKey = '';
   private guardPositions: RailSafetyGuardPositionState[] = [];
@@ -179,6 +176,7 @@ export class RailSafetyScene {
 
   constructor(private readonly viewer: Viewer, private readonly options: RailSafetySceneOptions = {}) {
     this.effectRenderLoop = new RailSafetyEffectRenderLoop({ requestRender: () => this.requestRender() });
+    this.reducedMotion?.addEventListener('change', () => this.render(), { signal: this.abort.signal });
     this.fallDemo = new RailSafetyFallDemo(viewer, { loadAsset: id => this.loadAsset(id), onChange: snapshot => {
       const key = JSON.stringify([snapshot.active, snapshot.resourceId, snapshot.projectionReady, snapshot.projectionError]);
       if (key !== this.fallDemoVisualKey) { this.fallDemoVisualKey = key; this.render(); }
@@ -189,6 +187,21 @@ export class RailSafetyScene {
       if (this.disposed && !viewer.isDestroyed()) viewer.dataSources.remove(this.source, true);
     });
     this.source.show = false;
+    this.stopObservingMachinery = options.machineryEntities?.collectionChanged.addEventListener((_source, added, removed, changed) => {
+      if (!this.alarmResults.size) return;
+      const queued = this.pendingAlarmVisibility.size > 0;
+      for (const group of [added, removed, changed]) {
+        for (const entity of group) {
+          if (!entity.id.startsWith('machinery:')) continue;
+          const id = entity.id.slice('machinery:'.length);
+          if (this.alarmResults.has(id) && this.isAlarmModelVisible(id) !== this.renderedEntityIds.has(`${PREFIX}machine:${id}:alarm`)) {
+            this.pendingAlarmVisibility.add(id);
+          }
+        }
+      }
+      // Model loads and temporary pick passes can toggle several properties in one turn.
+      if (!queued && this.pendingAlarmVisibility.size) queueMicrotask(() => this.syncMachineAlarmVisibility());
+    });
     this.selectionHandler = new ScreenSpaceEventHandler(viewer.canvas);
     this.selectionHandler.setInputAction((event: { position: Cartesian2 }) => {
       if (this.disposed || this.picking || !this.context.active || !this.context.canView) return;
@@ -467,6 +480,7 @@ export class RailSafetyScene {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.generation++; this.pending = 0; this.pendingResourceIds.clear(); this.cancelPicking(); this.abort.abort();
+    this.stopObservingMachinery?.(); this.alarmResults.clear(); this.pendingAlarmVisibility.clear();
     if (this.computeTimer !== undefined) clearTimeout(this.computeTimer);
     this.computation.dispose();
     this.effectRenderLoop.dispose(); this.fallDemo.dispose(); this.guardPositions = [];
@@ -745,7 +759,7 @@ export class RailSafetyScene {
 
   private add(entity: Entity.ConstructorOptions, kind: 'machine' | 'guard' | 'limit', id: string): void {
     const suffix = String(entity.id).slice(`${PREFIX}${kind}:${id}:`.length);
-    const alarm = kind === 'machine' && suffix === 'alarm';
+    const alarm = kind === 'machine' && (suffix === 'alarm' || suffix.startsWith('alarm-ripple-'));
     const displayKind: RailSafetyDisplayObjectKind = kind === 'machine' ? suffix.startsWith('work-range') ? 'machineWorkRange'
       : suffix.startsWith('activity-range') ? 'machineActivity' : suffix.startsWith('construction-zone:') ? 'constructionZone' : 'envelope' : kind === 'limit' ? 'limit'
       : suffix.startsWith('work-area') ? 'workArea' : suffix === 'area' ? 'responsibility' : 'personnel';
@@ -762,6 +776,7 @@ export class RailSafetyScene {
       added.position = replacement.position; added.orientation = replacement.orientation;
       added.polygon = replacement.polygon; added.polyline = replacement.polyline; added.wall = replacement.wall;
       added.point = replacement.point; added.label = replacement.label; added.model = replacement.model;
+      added.billboard = replacement.billboard;
     } else added = this.source.entities.add(replacement);
     this.renderedEntityIds.add(added.id);
     this.entitySelection.set(added.id, { kind, id });
@@ -783,7 +798,7 @@ export class RailSafetyScene {
 
   private syncEffectAnimation(): void {
     const active = this.context.active && this.context.canView && this.source.show && this.source.entities.values.some(entity =>
-      entity.show && (entity.id.endsWith(':alarm') || [entity.polygon?.material, entity.polyline?.material, entity.wall?.material].some(material => material && isRailSafetyEffectMaterialAnimated(material))));
+      entity.show && ((!this.reducedMotion?.matches && entity.id.endsWith(':alarm')) || [entity.polygon?.material, entity.polyline?.material, entity.wall?.material].some(material => material && isRailSafetyEffectMaterialAnimated(material))));
     this.effectRenderLoop.setActive(active);
   }
 
@@ -953,7 +968,7 @@ export class RailSafetyScene {
     this.fallDemo.refreshLabelFont();
     this.source.entities.suspendEvents();
     try {
-      this.renderedEntityIds.clear(); this.entitySelection.clear();
+      this.renderedEntityIds.clear(); this.entitySelection.clear(); this.alarmResults.clear();
       if (!this.context.canView || !this.context.active) return;
       const colors = {
         responsibility: Color.fromCssColorString(this.display.colors.responsibility),
@@ -1039,7 +1054,11 @@ export class RailSafetyScene {
             { point: false, surface: this.display.envelopes.surface, textColor: color });
         }
       }
-      for (const result of this.results) if (result.alarms.length) this.machineAlarm(result);
+      for (const result of this.results) {
+        if (!result.alarms.length) continue;
+        this.alarmResults.set(result.resourceId, result);
+        if (this.isAlarmModelVisible(result.resourceId)) this.machineAlarm(result);
+      }
     } finally {
       for (const entity of [...this.source.entities.values]) {
         if (!entity.id.startsWith(`${PREFIX}drawing:`) && !this.renderedEntityIds.has(entity.id)) this.source.entities.remove(entity);
@@ -1048,36 +1067,56 @@ export class RailSafetyScene {
     }
   }
 
+  private isAlarmModelVisible(id: string): boolean {
+    if (!this.options.machineryEntities) return this.stateFor(id)?.visible === true;
+    const model = this.options.machineryEntities.getById(`machinery:${id}`);
+    return !!(model?.isShowing && model.model && model.position);
+  }
+
+  /** Model loads and visibility switches update only their existing assessment's graphics. */
+  private syncMachineAlarmVisibility(): void {
+    if (this.disposed) return;
+    const hidden = new Set<string>();
+    let updated = false;
+    this.source.entities.suspendEvents();
+    try {
+      for (const id of this.pendingAlarmVisibility) {
+        const result = this.alarmResults.get(id), key = `${PREFIX}machine:${id}:alarm`;
+        const visible = this.isAlarmModelVisible(id);
+        if (!result || visible === this.renderedEntityIds.has(key)) continue;
+        if (visible) this.machineAlarm(result);
+        else hidden.add(id);
+        updated = true;
+      }
+      if (hidden.size) for (const [entityId, owner] of this.entitySelection) {
+        if (owner.kind !== 'machine' || !hidden.has(owner.id)) continue;
+        const key = `${PREFIX}machine:${owner.id}:alarm`;
+        if (entityId !== key && !entityId.startsWith(key + '-')) continue;
+        this.source.entities.removeById(entityId);
+        this.renderedEntityIds.delete(entityId);
+        this.entitySelection.delete(entityId);
+      }
+    } finally { this.pendingAlarmVisibility.clear(); this.source.entities.resumeEvents(); }
+    if (updated) { this.syncEffectAnimation(); this.requestRender(); }
+  }
+
   /** Alarm graphics remain independent of range and ordinary-label visibility. */
   private machineAlarm(result: RailSafetyMachineResult): void {
     const state = this.stateFor(result.resourceId); if (!state) return;
-    const visual = this.visuals.find(item => item.resourceId === result.resourceId);
-    const lift = Math.max(visual?.workRange?.heightMeters ?? 0, state.parameters.overall_height_m ?? state.parameters.total_height_m ?? 0, 2) + 1.5;
-    const alarmGroups = new Map<string, string[]>();
-    for (const alarm of result.alarms) {
-      const title = alarm.classification ? RAIL_SAFETY_CONSTRUCTION_LABELS[alarm.classification] + '报警' : alarm.kind === 'activity' ? '活动范围越界报警' : '施工范围报警';
-      const reasons = alarmGroups.get(title) ?? []; reasons.push(alarm.message); alarmGroups.set(title, reasons);
-    }
-    const sections = [...alarmGroups].map(([title, reasons]) => '【' + title + '】\n' + reasons.join('\n'));
-    const text = wrapRailSafetyAlarmText('警报 · ' + result.resourceName + '\n' + sections.join('\n'));
-    const fontReady = this.ensureLabelFont(text);
-    const flash = () => Math.floor(Date.now() / 450) % 2 === 0;
-    const position = world(state.placement, lift);
-    const horizontalOrigin = new CallbackProperty(() => {
-      try {
-        const screen = SceneTransforms.worldToWindowCoordinates(this.viewer.scene, position);
-        if (screen && screen.x < this.viewer.canvas.clientWidth / 2) return HorizontalOrigin.LEFT;
-      } catch { /* Keep labels readable in headless or not-yet-ready scenes too. */ }
-      return HorizontalOrigin.RIGHT;
-    }, false);
-    this.add({ id: `${PREFIX}machine:${result.resourceId}:alarm`, name: text, position,
-      point: { pixelSize: new CallbackProperty(() => flash() ? 20 : 12, false), color: RED, outlineColor: Color.WHITE,
-        outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
-      label: { text, font: fontReady ? 'bold 14px "Noto Sans SC", "Microsoft YaHei", sans-serif' : 'bold 14px "Microsoft YaHei", sans-serif',
-        fillColor: RED, horizontalOrigin, outlineColor: Color.BLACK, outlineWidth: 3,
-        style: LabelStyle.FILL_AND_OUTLINE, verticalOrigin: VerticalOrigin.BOTTOM, pixelOffset: new Cartesian2(0, -24),
-        showBackground: true, backgroundColor: Color.BLACK.withAlpha(0.8), disableDepthTestDistance: Number.POSITIVE_INFINITY },
+    const content = alarmContent(result);
+    const id = `${PREFIX}machine:${result.resourceId}:alarm`;
+    const position = world(state.placement, (state.parameters.body_height_m ?? 0) + 0.15);
+    const projectionId = `${PREFIX}machine:${result.resourceId}:farthest`;
+    const projection = this.renderedEntityIds.has(projectionId) && this.source.entities.getById(projectionId);
+    const projectionLabel = projection && projection.label ? projection.position?.getValue() : undefined;
+    this.add({ id, name: content.text, position,
+      point: { pixelSize: 8, color: RED, outlineColor: Color.WHITE, outlineWidth: 1.5, disableDepthTestDistance: Infinity },
+      billboard: this.alarmCards.billboard(this.viewer, position, content, this.ensureLabelFont(content.text), projectionLabel),
     }, 'machine', result.resourceId);
+    for (const index of [0, 1]) {
+      this.add({ id: id + '-ripple-' + index, name: content.text, position,
+        billboard: alarmRipple(index, !!this.reducedMotion?.matches) }, 'machine', result.resourceId);
+    }
   }
 
   private startPicking(picking: Picking): void {

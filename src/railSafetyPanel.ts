@@ -1,4 +1,4 @@
-import type { Cartesian2, Viewer } from "cesium";
+import type { Cartesian2, EntityCollection, Viewer } from "cesium";
 import type { ManagementRecord } from "./managementTypes";
 import type { MachineryPlacementPick, MachineryState } from "./machineryScene";
 import { readMachineryState } from "./machineryScene";
@@ -36,6 +36,7 @@ export type RailSafetyPanelContext = {
 };
 export type RailSafetyPanelOptions = {
   viewer: Viewer; host: HTMLElement; workbenchHost?: HTMLElement;
+  machineryEntities?: EntityCollection;
   onDisplayChange?: () => void;
   onDisplayManager?: () => void;
   save: (id: string, name: string, definition: RailSafetyDefinition, revision?: number, taskId?: string) => Promise<void>;
@@ -183,6 +184,7 @@ export class RailSafetyPanel {
       if (!this.destroyed) this.updateFallDemo();
     } });
     this.scene = new RailSafetyScene(options.viewer, {
+      machineryEntities: options.machineryEntities,
       pickPosition: options.pickPosition,
       onResults: results => {
         if (this.destroyed || !this.context.canView) return;

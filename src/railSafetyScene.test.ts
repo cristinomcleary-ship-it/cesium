@@ -11,6 +11,7 @@ import { DEFAULT_RAIL_SAFETY_DISPLAY } from './railSafetyDisplay.ts';
 import { projectWgs84ToLocal, unprojectLocalToWgs84 } from './railSafetyGeometry.ts';
 import { MACHINERY_ASSET_VERSION, type MachineryMetadata } from './machineryTypes.ts';
 import { MACHINERY_PARAMETER_DEFAULTS } from './machineryValidation.ts';
+import { MachineryScene } from './machineryScene.ts';
 import type { RailSafetyDefinition, RailSafetyPosition, RailSafetyPositioningResult, RailSafetyRecord } from './railSafetyTypes.ts';
 
 const originalFetch = globalThis.fetch;
@@ -38,7 +39,7 @@ function context(records: RailSafetyRecord[]): RailSafetySceneContext {
   return { projectId: 'project', sessionKey: 'session', actorId: 'actor', active: true, canView: true, records,
     resources: [{ id: 'crane', name: '吊机', projectId: 'project', machinery: machinery() }] };
 }
-function fixture(options: RailSafetySceneOptions = {}) {
+function fixture(options: RailSafetySceneOptions = {}, withMachinery = false) {
   const canvas = Object.assign(new EventTarget(), { disableRootEvents: true, onwheel: null, style: { cursor: '' } });
   let source!: CustomDataSource;
   const sources = new Map<string, CustomDataSource>();
@@ -47,8 +48,9 @@ function fixture(options: RailSafetySceneOptions = {}) {
     add(value: CustomDataSource) { if (value.name === '铁路旁施工管控') source = value; sources.set(value.name, value); return Promise.resolve(value); },
     remove(value: CustomDataSource) { value.entities.removeAll(); sources.delete(value.name); return true; },
   }, scene: { requestRender() {}, pick: () => ({ id: picked }) }, isDestroyed: () => false, flyTo: async () => true } as unknown as Viewer;
-  const scene = new RailSafetyScene(viewer, options);
-  return { scene, source: () => source, sources, clickEntity(id: string) {
+  const models = withMachinery ? new MachineryScene(viewer) : undefined;
+  const scene = new RailSafetyScene(viewer, { machineryEntities: models?.modelEntities, ...options });
+  return { scene, models, source: () => source, sources, clickEntity(id: string) {
     picked = source.entities.getById(id);
     const handler = (scene as unknown as { selectionHandler: ScreenSpaceEventHandler }).selectionHandler;
     const action = handler.getInputAction(ScreenSpaceEventType.LEFT_CLICK) as (event: { position: Cartesian2 }) => void;
@@ -743,7 +745,7 @@ test('range effects keep geometry and screening fixed, animate all six categorie
 });
 
 
-test('machine classification alarms flash above the machine and remain visible when all ranges and ordinary labels are hidden', async () => {
+test('machine classification alarms radiate from the body and remain visible when all ranges and ordinary labels are hidden', async () => {
   const f=fixture(), state={...machinery(),constructionClass:'C' as const};
   const attached={polygon:square(origin,3),anchor:state.placement};
   const saved=context([
@@ -757,17 +759,28 @@ test('machine classification alarms flash above the machine and remain visible w
     assert.equal(result.classification,'A');assert.deepEqual(result.classifications,['A','window']);assert.equal(result.alarms.length,3);assert.equal(result.workRangeSource,'user-defined');
     const alarmId='rail-safety:machine:crane:alarm',alarm=f.source().entities.getById(alarmId)!;
     const alarmHeight=Cartographic.fromCartesian(alarm.position!.getValue(JulianDate.now())!).height;
-    assert.ok(alarmHeight>state.placement.height+state.parameters.overall_height_m);
-    assert.equal(alarm.label!.disableDepthTestDistance!.getValue(JulianDate.now()),Infinity);
-    assert.match(alarm.label!.text!.getValue(JulianDate.now()),/天窗点施工/);
-    const now=Date.now;
-    try { Date.now=()=>0;const a=alarm.point!.pixelSize!.getValue(JulianDate.now());Date.now=()=>450;assert.notEqual(alarm.point!.pixelSize!.getValue(JulianDate.now()),a); }
-    finally {Date.now=now;}
+    assert.ok(Math.abs(alarmHeight - state.placement.height - state.parameters.body_height_m - 0.15) < 0.01);
+    const time = JulianDate.now();
+    assert.equal(alarm.billboard!.disableDepthTestDistance!.getValue(time), Infinity);
+    for (const reason of result.alarms) assert.ok(alarm.name?.includes(reason.message));
+    assert.ok(alarm.point!.pixelSize!.isConstant);
+    const rippleIds = [alarmId + '-ripple-0', alarmId + '-ripple-1'];
+    const rings = rippleIds.map(id => f.source().entities.getById(id)!);
+    for (const ring of rings) assert.deepEqual(ring.position!.getValue(time), alarm.position!.getValue(time));
+    const now = Date.now;
+    try {
+      Date.now = () => 0;
+      const start = rings[0].billboard!.scale!.getValue(time), alpha = rings[0].billboard!.color!.getValue(time).alpha;
+      assert.ok(rings[1].billboard!.scale!.getValue(time) > start);
+      Date.now = () => 450;
+      assert.ok(rings[0].billboard!.scale!.getValue(time) > start);
+      assert.ok(rings[0].billboard!.color!.getValue(time).alpha < alpha);
+    } finally { Date.now = now; }
     const generation=f.scene.getSnapshot().generation;
     f.scene.setDisplayVisibility(Object.fromEntries(f.scene.getDisplayObjects().map(object=>[object.key,false])),false);
     f.scene.setLayers({guards:false,limits:false,envelopes:false,workRanges:false,activityAreas:false,constructionZones:false});
     assert.deepEqual(f.scene.getResults()[0],result);assert.equal(f.scene.getSnapshot().generation,generation);
-    assert.ok(f.source().entities.getById(alarmId)?.label);assert.deepEqual(f.scene.getSnapshot().entityIds,[alarmId]);
+    assert.ok(f.source().entities.getById(alarmId)?.billboard);assert.deepEqual(f.scene.getSnapshot().entityIds,[alarmId, ...rippleIds]);
     f.scene.setContext({...saved,active:false});assert.deepEqual(f.scene.getSnapshot().entityIds,[]);
   } finally {f.scene.dispose();}
 });
@@ -807,6 +820,58 @@ test('activity alarm survives missing limits and unavailable automatic fall geom
     const result=f.scene.getResults()[0];assert.equal(result.classification,'unknown');assert.equal(result.activityStatus,'outside');assert.deepEqual(result.alarms.map(a=>a.kind),['activity']);
     assert.ok(f.scene.getSnapshot().entityIds.includes('rail-safety:machine:crane:work-range'));assert.ok(f.scene.getSnapshot().entityIds.includes('rail-safety:machine:crane:alarm'));
   } finally {f.scene.dispose();}
+});
+
+test('machine alarm graphics track actual model loads, per-machine and presentation visibility without changing assessments', async () => {
+  const f = fixture({}, true), models = f.models!;
+  const otherStation = unprojectLocalToWgs84({ x: 100, y: 0 }, origin);
+  const saved = context(['first', 'second'].map(id => record(`config:${id}`, {
+    schemaVersion: 1, kind: 'machine', resourceId: id, selectedLimitIds: [], activityPolygon: square(otherStation, 5),
+  })));
+  saved.resources = ['first', 'second'].map(id => ({ id, projectId: saved.projectId, name: id,
+    machinery: { ...machinery(), visible: id === 'second' } }));
+  const before = structuredClone(saved);
+  const alarmMembers = (id: string) => f.source().entities.values.filter(entity => entity.id.startsWith(`rail-safety:machine:${id}:alarm`));
+  try {
+    f.scene.setContext(saved); await settled(f.scene);
+    const results = f.scene.getResults(), generation = f.scene.getSnapshot().generation;
+    assert.ok(results.every(result => result.alarms.some(alarm => alarm.kind === 'activity')));
+    assert.equal(alarmMembers('second').length, 0, 'an assessment can finish before the machine model loads');
+    const modelContext = { projectId: saved.projectId, active: true, canView: true, records: saved.resources };
+    models.setContext(modelContext); await models.flyTo('second');
+    assert.equal(alarmMembers('first').length, 0, 'saved hidden machine');
+    const second = alarmMembers('second'); assert.equal(second.length, 3, 'card, centre and both ripple graphics');
+    models.setDisplayVisibility({ first: true, second: false }); await models.flyTo('first');
+    const first = alarmMembers('first'); assert.equal(first.length, second.length);
+    assert.equal(alarmMembers('second').length, 0, 'removes the whole hidden alarm');
+    models.setPresentationVisible(true); await Promise.resolve();
+    assert.deepEqual(alarmMembers('first'), first, 'an unchanged visible machine retains its annotation objects');
+    assert.equal(alarmMembers('second').length, second.length);
+    models.setPresentationVisible(false); await Promise.resolve();
+    assert.equal(alarmMembers('first').length + alarmMembers('second').length, 0);
+    models.setPresentationVisible(undefined); await Promise.resolve();
+    assert.equal(alarmMembers('first').length, first.length);
+    assert.equal(alarmMembers('second').length, 0, 'leaving presentation restores per-machine preferences');
+    const restored = alarmMembers('first');
+    models.modelEntities.show = false; models.modelEntities.show = true; await Promise.resolve();
+    assert.deepEqual(alarmMembers('first'), restored, 'a temporary pick pass must not replace alarm graphics');
+    models.setDisplayVisibility({}); await Promise.resolve();
+    assert.equal(alarmMembers('first').length, 0);
+    const hiddenPose = { ...machinery(), visible: false };
+    await models.preview('second', hiddenPose);
+    assert.equal(alarmMembers('second').length, 0, 'editor draft takes precedence over the saved visible pose');
+    models.clearPreview(); await Promise.resolve();
+    assert.equal(alarmMembers('second').length, second.length, 'cancel restores the saved model');
+    models.setLiveStates(new Map([['second', hiddenPose]])); await Promise.resolve();
+    assert.equal(alarmMembers('second').length, 0);
+    models.setLiveStates(new Map()); await Promise.resolve();
+    assert.equal(alarmMembers('second').length, second.length);
+    models.setContext({ ...modelContext, canView: false }); await Promise.resolve();
+    assert.equal(alarmMembers('second').length, 0, 'source permission change');
+    assert.deepEqual(f.scene.getResults(), results);
+    assert.equal(f.scene.getSnapshot().generation, generation);
+    assert.deepEqual(saved, before);
+  } finally { f.scene.dispose(); models.destroy(); }
 });
 
 test('live extension and elevation rebuild automatic work and fall ranges together', async () => {
@@ -883,7 +948,6 @@ test('live declarations preserve separate A and window alarm types and support B
   ]);saved.resources[0].machinery=state;
   try {
     f.scene.setContext(saved);await settled(f.scene);
-    const time=JulianDate.now();
     for (const declared of ['C','B','window','B+window','A'] as const) {
       f.scene.setLiveStates(new Map([['crane',{...state,constructionClass:declared}]]));await settled(f.scene);
       const result=f.scene.getResults()[0];
@@ -892,7 +956,7 @@ test('live declarations preserve separate A and window alarm types and support B
       assert.deepEqual(result.alarms.map(alarm=>alarm.classification),expected);
       const alarm=f.source().entities.getById('rail-safety:machine:crane:alarm');
       if (!expected.length) { assert.equal(alarm,undefined); continue; }
-      const text=alarm!.label!.text!.getValue(time).replaceAll('\n','');
+      const text=alarm!.name!;
       assert.match(text,/【A类施工报警】/);
       assert.equal(text.includes('【天窗点施工报警】'),expected.includes('window'));
     }

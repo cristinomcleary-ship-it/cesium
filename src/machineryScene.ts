@@ -175,6 +175,9 @@ export class MachineryScene {
     return state ? this.isDisplayed(recordId, state) : false;
   }
 
+  /** Scene overlays observe the actual models, including async loads and layer visibility. */
+  get modelEntities() { return this.source.entities; }
+
   private isDisplayed(recordId: string, state: MachineryState): boolean {
     return this.presentationVisible ?? this.displayVisibility.get(recordId) ?? state.visible;
   }

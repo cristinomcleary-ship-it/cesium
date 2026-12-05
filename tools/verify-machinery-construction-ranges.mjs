@@ -91,9 +91,48 @@ async function visibleGeometry(){return page.evaluate(id=>{
   const scene=window.__managementWorkspace.railSafety.scene,time=window.__managementWorkspace.viewer.clock.currentTime;
   const points=suffix=>scene.source.entities.getById(`rail-safety:machine:${id}:${suffix}`)?.polygon?.hierarchy.getValue(time).positions.map(p=>[p.x,p.y,p.z]);
   const alarm=scene.source.entities.getById(`rail-safety:machine:${id}:alarm`);
-  return{work:points('work-range'),fall:points('envelope'),activity:points('activity-range'),alarm:alarm?{text:alarm.label.text.getValue(time),size:alarm.point.pixelSize.getValue(time),color:alarm.point.color.getValue(time),position:alarm.position.getValue(time)}:null};
+  const rings = [0, 1].map(index => scene.source.entities.getById(`rail-safety:machine:${id}:alarm-ripple-${index}`))
+    .filter(Boolean).map(entity => ({ position: entity.position.getValue(time), scale: entity.billboard.scale.getValue(time),
+      alpha: entity.billboard.color.getValue(time).alpha }));
+  const machinery = window.__managementWorkspace.machinery.scene.source;
+  return { work: points('work-range'), fall: points('envelope'), activity: points('activity-range'), rings,
+    machineShown: machinery.show && !!machinery.entities.getById(`machinery:${id}`)?.isShowing,
+    alarm: alarm ? { text: alarm.name, card: !!alarm.billboard, size: alarm.point.pixelSize.getValue(time), position: alarm.position.getValue(time) } : null };
 },machineId);}
 async function frameCurrentMachine(){await page.evaluate(async id=>{const C=await import('/__construction-fixture/cesium.ts'),rt=window.__managementWorkspace,v=rt.viewer,state=rt.railSafety.scene.getMachineState(id);v.camera.lookAt(C.Cartesian3.fromDegrees(state.placement.longitude,state.placement.latitude,state.placement.height+5),new C.HeadingPitchRange(-.3,-1.2,100));v.camera.lookAtTransform(C.Matrix4.IDENTITY);v.scene.requestRender();},machineId);await page.waitForTimeout(200);}
+async function positionAlarmAtCorner(right, bottom) {
+  return page.evaluate(async ({ id, right, bottom }) => {
+    const C = await import('/__construction-fixture/cesium.ts');
+    const { viewer, railSafety } = window.__managementWorkspace;
+    const { camera, scene, canvas } = viewer, time = viewer.clock.currentTime;
+    const alarm = railSafety.scene.source.entities.getById(`rail-safety:machine:${id}:alarm`);
+    const position = alarm.position.getValue(time), card = alarm.billboard;
+    const point = C.SceneTransforms.worldToWindowCoordinates(scene, position);
+    const distance = C.Cartesian3.dot(C.Cartesian3.subtract(position, camera.positionWC, new C.Cartesian3()), camera.directionWC);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const pixel = camera.frustum.getPixelDimensions(w, h, distance, 1, new C.Cartesian2());
+    const x = right ? w - 4 : 4, y = bottom ? h - 4 : 4;
+    camera.moveRight((point.x - x) * pixel.x);
+    camera.moveUp((y - point.y) * pixel.y);
+    await new Promise(resolve => {
+      const remove = scene.postRender.addEventListener(() => { remove(); resolve(); });
+      scene.requestRender();
+    });
+    const anchor = C.SceneTransforms.worldToWindowCoordinates(scene, position);
+    const offset = card.pixelOffset.getValue(time), left = anchor.x + offset.x, top = anchor.y + offset.y;
+    const rightEdge = left + card.width.getValue(time), bottomEdge = top + card.height.getValue(time);
+    const canvasBounds = canvas.getBoundingClientRect();
+    const occludingControls = [...document.querySelectorAll('#coords, .map-controls, .cesium-viewer-toolbar button, .cesium-viewer-toolbar input')]
+      .filter(element => {
+        const bounds = element.getBoundingClientRect(), style = getComputedStyle(element);
+        return bounds.width > 0 && bounds.height > 0 && style.visibility === 'visible' && style.display !== 'none' &&
+          rightEdge + canvasBounds.left > bounds.left && left + canvasBounds.left < bounds.right &&
+          bottomEdge + canvasBounds.top > bounds.top && top + canvasBounds.top < bounds.bottom;
+      }).map(element => element.id || element.className || element.tagName);
+    return { anchorX: anchor.x, anchorY: anchor.y, x, y, visible: card.show.getValue(time), w, h,
+      left, top, right: rightEdge, bottom: bottomEdge, occludingControls };
+  }, { id: machineId, right, bottom });
+}
 async function constructionAlarmCards(){return rp().locator('[data-role="construction-status"] [data-alarm-class]').evaluateAll(nodes=>nodes.map(node=>({classification:node.dataset.alarmClass,heading:node.querySelector('h4')?.textContent??'',text:node.textContent})));}
 async function polygon(points){for(const[index,point]of points.entries()){await action('add-vertex').click();for(const[key,value]of Object.entries(point))await rp().locator(`[data-vertex-index="${index}"][data-coordinate="${key}"]`).fill(String(value));}}
 async function machinePolygon(range,points,zoneId) {
@@ -233,11 +272,25 @@ async function run(){
       assert.equal(result.alarms.length>0,east!==0,JSON.stringify(result));
       if(east!==0){assert.equal(result.activityStatus,'outside');const geometry=await visibleGeometry();assert(geometry.alarm?.text.includes('警报'));assert.notDeepEqual(geometry.work,initial.work);assert.notDeepEqual(geometry.fall,initial.fall);assert.deepEqual(geometry.activity,initial.activity);}
     }
-    const blink=[];for(let i=0;i<8;i++){blink.push((await visibleGeometry()).alarm.size);await page.waitForTimeout(120);}assert(new Set(blink).size>1,'The alarm point must actually change size over time');
+    const rippleSamples = [];
+    for (let i = 0; i < 8; i++) {
+      const { alarm, rings } = await visibleGeometry();
+      assert.equal(alarm.card, true);
+      assert.equal(rings.length, 2);
+      for (const ring of rings) assert.deepEqual(ring.position, alarm.position);
+      rippleSamples.push({ centerSize: alarm.size, scales: rings.map(ring => ring.scale), opacities: rings.map(ring => ring.alpha) });
+      await page.waitForTimeout(120);
+    }
+    assert.equal(new Set(rippleSamples.map(sample => sample.centerSize)).size, 1, 'The alarm center must remain steady');
+    assert(rippleSamples.some(sample => sample.scales[0] !== sample.scales[1]), 'The two rings must be out of phase');
+    for (const index of [0, 1]) {
+      assert(new Set(rippleSamples.map(sample => sample.scales[index])).size > 2, 'The ring radius must animate continuously');
+      assert(new Set(rippleSamples.map(sample => sample.opacities[index])).size > 2, 'The ring must fade as it expands');
+    }
     assert.deepEqual(await configuration(),saved);assert.deepEqual(await machineRecord(),savedMachine);
     await page.evaluate(async id=>{const C=await import('/__construction-fixture/cesium.ts'),rt=window.__managementWorkspace,v=rt.viewer,state=rt.railSafety.scene.getMachineState(id);
       v.camera.lookAt(C.Cartesian3.fromDegrees(state.placement.longitude,state.placement.latitude,state.placement.height+5),new C.HeadingPitchRange(-.3,-1.2,100));v.camera.lookAtTransform(C.Matrix4.IDENTITY);v.scene.requestRender();
-    },machineId);await page.waitForTimeout(300);await screenshot('02-live-A-window-and-activity-alarms');await simulate(0,0,90);const rotated=await visibleGeometry();assert.notDeepEqual(rotated.work,initial.work);assert.notDeepEqual(rotated.fall,initial.fall);await clearSimulation();return{source:'explicitly simulated live pose',samples,blink,rotationUpdatesBothRanges:true};
+    },machineId);await page.waitForTimeout(300);await screenshot('02-live-A-window-and-activity-alarms');await simulate(0,0,90);const rotated=await visibleGeometry();assert.notDeepEqual(rotated.work,initial.work);assert.notDeepEqual(rotated.fall,initial.fall);await clearSimulation();return{source:'explicitly simulated live pose',samples,rippleSamples,rotationUpdatesBothRanges:true};
   });
   await check('unfinished-range-draft-retains-saved-monitoring',async()=>{
     await openRail('machine',machineId);await simulate(60);const before=await machineResult(),saved=await configuration();assert(before.alarms.length>0);
@@ -254,6 +307,55 @@ async function run(){
     const hidden=await visibleGeometry();assert.equal(hidden.work,undefined);assert.equal(hidden.fall,undefined);assert(hidden.alarm?.text.includes('警报'),'Hiding ranges and ordinary labels must not hide alarm text');
     for(const key of keys)await sp.locator(`[data-display-id="${key}"] [data-action="item-visibility"]`).click();await sp.locator('[data-role="labels-visible"]').check();const shown=await visibleGeometry();assert(shown.work?.length>=3);assert(shown.fall?.length>=3);
     await page.locator('[data-dock="editor"]').click();await clearSimulation();return{hiddenKeys:keys,result,alarmVisibleWhileLabelsHidden:true};
+  });
+  await check('machine-visibility-toggles-alert-card-and-ripples', async () => {
+    await simulate(60); await frameCurrentMachine();
+    const expected = await machineResult(), saved = await machineRecord();
+    assert(expected.alarms.length > 0);
+    await page.locator('[data-dock="display"]').click();
+    const catalogue = page.locator('.scene-display-panel');
+    await catalogue.locator('[data-action="view-categories"]').click();
+    const category = catalogue.locator('details[data-category="施工机械"]');
+    if (!(await category.evaluate(node => node.open))) await category.locator('summary strong').click();
+    const toggle = category.locator(`[data-display-id="machine:${machineId}"] [data-action="item-visibility"]`);
+    for (const [button, visible] of [[toggle, false], [toggle, true],
+      [category.locator('[data-action="category-hide"]'), false], [category.locator('[data-action="category-show"]'), true]]) {
+      await button.click();
+      const geometry = await visibleGeometry();
+      assert.equal(geometry.machineShown, visible);
+      assert.equal(!!geometry.alarm, visible);
+      assert.equal(geometry.rings.length, visible ? 2 : 0);
+      assert.deepEqual(await machineResult(), expected, 'The display switch must preserve the assessment');
+    }
+    assert.deepEqual(await machineRecord(), saved);
+    const corners = [], desktop = page.viewportSize();
+    for (const viewport of [desktop, {width: 390, height: 844}]) {
+      await page.setViewportSize(viewport);
+      await frameCurrentMachine();
+      for (const [right, bottom] of [[false, false], [true, true]]) {
+        const box = await positionAlarmAtCorner(right, bottom);
+        assert(Math.abs(box.anchorX - box.x) < 2 && Math.abs(box.anchorY - box.y) < 2, JSON.stringify(box));
+        assert(box.visible && box.left >= 0 && box.top >= 0 && box.right <= box.w && box.bottom <= box.h, JSON.stringify(box));
+        if (viewport.width === 390) assert.deepEqual(box.occludingControls, [], 'Fixed map controls obscure alarm text: ' + JSON.stringify(box));
+        corners.push({ viewport, ...box });
+      }
+      if (viewport.width === 390) await screenshot('07-narrow-alarm-card');
+    }
+    await page.setViewportSize(desktop);
+    await frameCurrentMachine();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForTimeout(250);
+    const reduced = await visibleGeometry();
+    await page.waitForTimeout(350);
+    const later = await visibleGeometry();
+    assert(reduced.alarm?.card && later.alarm?.card, 'Reduced motion must retain the warning');
+    assert.deepEqual(later.rings, reduced.rings, 'Reduced motion must keep ring geometry static');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await clearSimulation();
+    const cleared = await visibleGeometry();
+    assert.equal(cleared.alarm, null); assert.equal(cleared.rings.length, 0);
+    await page.locator('[data-dock="editor"]').click();
+    return { itemAndCategoryToggle: true, retainedAlarms: expected.alarms.length, corners, reducedMotion: true, cleared: true };
   });
   await check('existing-personnel-and-workbench-entry',async()=>{
     await openRail('guard');await action('new').click();await field('name').fill('原防护人员功能验收');
@@ -272,6 +374,61 @@ async function run(){
       railSourceCount:window.__managementWorkspace.viewer.dataSources._dataSources.filter(s=>s.name==='铁路旁施工管控').length}));
     assert.equal(runtime.sameViewer,true);assert.equal(runtime.railSourceCount,1);assert.equal(runtime.renderLoop,true);assert.equal(await page.locator('#cesiumContainer canvas').count(),1);assert.deepEqual(report.pageErrors,[]);
     return{guardId,tabs,runtime,canvasCount:1,temporaryWorksEntry};
+  });
+  await check('single-window-alarm-detail', async () => {
+    // This last, display-only fixture isolates a single reason for a legible GPU capture.
+    await page.evaluate(async ({ id, line, location }) => {
+      const C = await import('/__construction-fixture/cesium.ts');
+      const rt = window.__managementWorkspace, rail = rt.railSafety.scene;
+      const data = structuredClone(rail.context);
+      const resource = data.resources.find(r => r.id === id);
+      resource.name = '吊机 01'; resource.machinery.constructionClass = 'B';
+      const config = data.records.find(r => r.definition.resourceId === id);
+      config.definition.selectedLimitIds = [line];
+      delete config.definition.activityPolygon; delete config.definition.constructionZones;
+      data.records = [config, data.records.find(r => r.id === line)];
+      rail.setContext(data);
+      rail.setLayers({ guards: false, limits: false, envelopes: false, workRanges: false, activityAreas: false, constructionZones: false });
+      const state = structuredClone(resource.machinery);
+      Object.assign(state.placement, location);
+      const live = new Map([[id, state]]);
+      rt.machinery.scene.setLiveStates(live); rail.setLiveStates(live);
+      const v = rt.viewer;
+      const range = Math.max(12, Math.min(65, (state.parameters.boom_length_m || 8) * 1.75));
+      v.camera.lookAt(C.Cartesian3.fromDegrees(location.longitude, location.latitude, location.height + 2),
+        new C.HeadingPitchRange(-.8, -.48, range));
+      v.camera.lookAtTransform(C.Matrix4.IDENTITY); v.scene.requestRender();
+    }, {id: machineId, line: lineId, location: local(50, 0)});
+    await settled();
+    const result = await machineResult();
+    assert.equal(result.alarms.length, 1); assert.deepEqual(alarmClasses(result), ['window']);
+    await page.waitForTimeout(800);
+    const path = resolve(output, '08-single-window-alarm-detail.png');
+    await page.locator('#cesiumContainer canvas').screenshot({path});
+    report.screenshots.push(path);
+    // Record the real WebGL canvas over a full cycle of the two live wavefronts.
+    const recording = await page.evaluate(async () => {
+      const v = window.__managementWorkspace.viewer;
+      const stream = v.canvas.captureStream(24);
+      try {
+        const recorder = new MediaRecorder(stream, {mimeType: 'video/webm;codecs=vp9'});
+        const chunks = [];
+        recorder.ondataavailable = event => chunks.push(event.data);
+        const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+        recorder.start();
+        await new Promise(resolve => setTimeout(resolve, 2600));
+        recorder.stop(); await stopped;
+        const reader = new FileReader();
+        const encoded = new Promise(resolve => { reader.onload = () => resolve(reader.result.split(',')[1]); });
+        reader.readAsDataURL(new Blob(chunks, {type:'video/webm'}));
+        return encoded;
+      } finally { for (const track of stream.getTracks()) track.stop(); }
+    });
+    assert(recording.length > 5000, 'WebGL recording must contain a visible scene');
+    const video = resolve(output, '08-single-window-alarm-detail.webm');
+    await writeFile(video, Buffer.from(recording, 'base64'));
+    report.motionRecording = video;
+    return { text: result.alarms[0].message };
   });
 }
 
