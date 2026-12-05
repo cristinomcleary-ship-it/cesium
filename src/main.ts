@@ -102,6 +102,10 @@ import { ScenePresentation, type ScenePresentationAction } from './scenePresenta
 import { combinedSceneBounds, presentationOverrides, viewLayerVisible, type PresentationView } from './scenePresentationViews';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
+import { LiveCameraDisplay } from './liveCameraDisplay';
+import { LiveCameraNavigation } from './liveCameraNavigation';
+import { captureLiveCameraPose, LiveCameraProjection } from './liveCameraProjection';
+import { LiveCameraSetup } from './liveCameraSetup';
 
 let temporaryWorks: TemporaryWorksPanel | undefined;
 let undergroundPipelines: UndergroundPipelinesController | undefined;
@@ -111,6 +115,9 @@ let modelContactOcclusion: ModelContactOcclusionController | undefined;
 let sceneDisplayPanel: SceneDisplayPanel | undefined;
 let functionCenters: FunctionCentersController | undefined;
 let scenePresentation: ScenePresentation | undefined;
+let liveCameraDisplay: LiveCameraDisplay | undefined;
+let liveCameraSetup: LiveCameraSetup | undefined;
+let requestedCameraSetupId: string | undefined;
 let scenePresentationItems: readonly SceneDisplayItem[] = [];
 let scenePresentationReady = false;
 let scenePresentationError: string | undefined;
@@ -143,6 +150,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="tab" data-tab="tiles" data-label="倾斜摄影">${workbenchIcon('tiles')}倾斜摄影</button>
         <button class="tab" data-tab="gis" data-label="GIS 数据">${workbenchIcon('gis')}GIS 数据</button>
         <button class="tab" data-tab="videoar" data-label="视频 AR">${workbenchIcon('video')}视频 AR</button>
+        <button class="tab" data-tab="live-cameras" data-label="监控机位">${workbenchIcon('video')}监控机位</button>
         <button class="tab" data-tab="markup" data-label="标绘">${workbenchIcon('markup')}标绘</button>
         <button class="tab" data-tab="report" data-label="3维汇报">${workbenchIcon('report')}3维汇报</button>
       </nav>
@@ -208,6 +216,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         </section>
         <section class="panel" data-panel="temporary-works" aria-label="临建规划"></section>
         <section class="panel" data-panel="underground-pipelines" aria-label="地下管线"></section>
+        <section class="panel" data-panel="live-cameras" aria-label="监控机位"></section>
         <section class="panel" data-panel="machinery"><h2>施工机械</h2><p>在当前 Cesium 场景放置吊机、桩机与挖机。右侧面板编辑尺寸与位置，保存到同一工程资源台账。</p><p>关闭编辑面板或切换功能后，已保存的机械仍显示在场景中。可在右侧“场景显示 → 施工机械”中定位和管理全部机械。</p></section>
         <section class="panel" data-panel="rail-safety"><h2>邻近营业线管控</h2><p>定义防护人员站位与责任区、铁路设备及线路安全限界，配置机械施工分类、工作范围、倾覆范围、活动范围与分类区域，实时提示越级和越界报警。</p><p>尺寸单位 m。范围与人员位置由用户定义；相交结果为当前参数下的平面几何筛查。</p><button type="button" id="reopenRailSafety" class="text-button">打开管控面板</button></section>
         <section class="panel active" data-panel="cad">
@@ -2960,6 +2969,19 @@ document.querySelectorAll<HTMLButtonElement>(".tab").forEach((tab) => tab.addEve
   if (activeToolTitle) activeToolTitle.textContent = tab.dataset.label ?? tab.textContent?.trim() ?? "当前功能";
   if (tab.dataset.tab === "temporary-works") temporaryWorks?.open();
   if (tab.dataset.tab === "underground-pipelines") undergroundPipelines?.open();
+  if (tab.dataset.tab === "live-cameras") {
+    const id = requestedCameraSetupId;
+    const navigation = workbenchNavigationGeneration;
+    const host = $('[data-panel="live-cameras"]');
+    liveCameraSetup?.close();
+    host.textContent = '正在读取监控机位…';
+    liveCameraSetup ??= new LiveCameraSetup(host, {
+      capturePose: () => captureLiveCameraPose(viewer), getContext: liveCameraAccess,
+    });
+    void readyForCameraAccount().then(async () => {
+      if (navigation === workbenchNavigationGeneration && !scenePresentation?.isOpen) await liveCameraSetup?.open(id);
+    }).catch(error => { if (navigation === workbenchNavigationGeneration) toast(String(error), true); });
+  } else liveCameraSetup?.close();
   if (tab.dataset.tab === "overview") {
     syncDigitalTwinDataCenter();
     digitalTwinOverview.open();
@@ -3554,6 +3576,8 @@ function setWorkbenchMachineryPanelOpen(open: boolean): void {
 }
 
 function renderWorkbenchMachinery(): void {
+  liveCameraDisplay?.syncContext();
+  liveCameraSetup?.syncContext();
   // Observe every permission/context notification, including revoke then grant
   // back to the same values, so an older asynchronous restore stays obsolete.
   getSceneLibraryContextKey();
@@ -3579,6 +3603,19 @@ function publishScenePresentation(): void {
   scenePresentation?.setSnapshot({ projectName, items: scenePresentationItems, view: presentationView,
     overrides: presentationOverrides(presentationView, sceneDisplayOverrides, scenePresentationItems),
     ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
+}
+
+function liveCameraAccess() {
+  const snapshot = managementWorkspace?.ui.getSnapshot();
+  if (snapshot?.projectId !== 'safety:project' || !snapshot.session.permissions.includes('media')
+    || !managementWorkspace?.getWorkbenchLayerAccess().media
+    || snapshot.members?.find(member => member.id === snapshot.session.userId)?.taskIds !== undefined) return null;
+  return { projectId: snapshot.projectId, actorId: snapshot.session.userId, canEdit: snapshot.session.permissions.includes('resource') };
+}
+
+async function readyForCameraAccount(): Promise<void> {
+  const workspace = await ensureManagementWorkspace();
+  if (!workspace.ui.getSnapshot()) await workspace.refreshMachineryContext();
 }
 
 function applyPresentationView(view: PresentationView | undefined): void {
@@ -3625,6 +3662,7 @@ function focusPresentationView(): void {
 
 function selectPresentationView(view: PresentationView): void {
   if (!scenePresentation?.isOpen) return;
+  liveCameraDisplay?.close();
   if (managementWorkspace?.getWorkbenchMachineryState().actorId) presentationContext = getSceneLibraryContextKey();
   pendingPresentationView = view;
   if (!sceneRestoreFinished) {
@@ -3635,6 +3673,7 @@ function selectPresentationView(view: PresentationView): void {
 }
 
 function openPresentationAction(action: ScenePresentationAction): void {
+  liveCameraDisplay?.close();
   pendingPresentationView = undefined;
   if (action === 'home') { document.getElementById('homeView')?.click(); return; }
   scenePresentation?.close(false);
@@ -3932,6 +3971,7 @@ scenePresentation = new ScenePresentation(document.getElementById('app')!, {
     if (managementWorkspace?.isOpen || document.body.classList.contains('safety-workspace-open')) return false;
     if (!canLeaveWorkbench() || (managementWorkspace && !managementWorkspace.prepareWorkbenchNavigation())) return false;
     ++workbenchNavigationGeneration;
+    liveCameraSetup?.close();
     const previousTab = document.querySelector<HTMLButtonElement>('.tab.active');
     const previousDock = document.getElementById('workbenchDisplayHost')!.hidden ? 'editor' : 'display';
     restorePresentationWorkbench = () => {
@@ -3964,7 +4004,7 @@ scenePresentation = new ScenePresentation(document.getElementById('app')!, {
   onView: selectPresentationView,
   onBasemapChange: changePresentationBasemap,
   onOpenChange: open => {
-    if (!open) clearPresentationView();
+    if (!open) { liveCameraDisplay?.close(); clearPresentationView(); }
     setPresentationBasemapOpen(open);
     if (!open) { const restore = restorePresentationWorkbench; restorePresentationWorkbench = undefined; restore?.(); }
     requestAnimationFrame(() => { if (!viewer.isDestroyed()) { viewer.resize(); viewer.scene.requestRender(); } });
@@ -3973,23 +4013,56 @@ scenePresentation = new ScenePresentation(document.getElementById('app')!, {
 });
 // A deferred camera request must yield to a map gesture or an explicit object locate.
 const presentationNavigationEvents = new AbortController();
-const cancelPendingView = () => { pendingPresentationView = undefined; };
+let liveOwnsLibraryCamera = false;
+const liveNavigation = new LiveCameraNavigation(viewer, {
+  begin: () => {
+    liveOwnsLibraryCamera = !presentationView;
+    if (liveOwnsLibraryCamera) projectLibrary?.beginPresentationCamera();
+  },
+  end: () => {
+    if (liveOwnsLibraryCamera) projectLibrary?.endPresentationCamera();
+    liveOwnsLibraryCamera = false;
+  },
+});
+liveCameraDisplay = new LiveCameraDisplay(scenePresentation.root, new LiveCameraProjection(viewer), {
+  ready: async () => { await sceneLibraryStartup; await readyForCameraAccount(); }, access: liveCameraAccess,
+  beginCamera: () => liveNavigation.enter(),
+  endCamera: () => liveNavigation.leave(),
+  configure: id => {
+    scenePresentation?.close(false);
+    requestedCameraSetupId = id;
+    try { if (openExistingEditor('live-cameras')) functionCenters?.openCenter('inspection'); }
+    finally { requestedCameraSetupId = undefined; }
+  },
+});
+scenePresentation.root.querySelector('[data-sp-live]')!.addEventListener('click', () => {
+  if (liveCameraDisplay?.isOpen) { liveCameraDisplay.close(); return; }
+  pendingPresentationView = undefined;
+  void liveCameraDisplay?.open();
+}, { signal: presentationNavigationEvents.signal });
+window.addEventListener('pagehide', () => liveCameraDisplay?.close(), { signal: presentationNavigationEvents.signal });
+const cancelPendingView = () => { pendingPresentationView = undefined; liveCameraDisplay?.cancelPending(); };
 // morphStart precedes Cesium's coordinate-system change. Let the requested
 // map mode start from the workbench camera, then recapture it in the new mode.
 const stopPresentationMorphStart = viewer.scene.morphStart.addEventListener(() => {
+  if (liveNavigation.isChangingMode) return;
+  liveNavigation.onExternalMorphStart();
+  liveCameraDisplay?.close();
   if (!presentationView) return;
   projectLibrary?.endPresentationCamera();
   pendingPresentationView ??= presentationView;
 });
-const stopPresentationMorphComplete = viewer.scene.morphComplete.addEventListener(focusPresentationView);
+const stopPresentationMorphComplete = viewer.scene.morphComplete.addEventListener(() => {
+  if (!liveNavigation.isChangingMode) focusPresentationView();
+});
 onPageDispose(() => { stopPresentationMorphStart(); stopPresentationMorphComplete(); });
 for (const event of ['pointerdown', 'wheel', 'keydown']) {
   viewer.canvas.addEventListener(event, cancelPendingView, { passive: true, signal: presentationNavigationEvents.signal });
 }
 scenePresentation.root.addEventListener('click', event => {
-  if ((event.target as Element).closest('[data-sp-object]')) cancelPendingView();
+  if ((event.target as Element).closest('[data-sp-object]')) { liveCameraDisplay?.close(); cancelPendingView(); }
 }, { capture: true, signal: presentationNavigationEvents.signal });
-onPageDispose(() => presentationNavigationEvents.abort());
+onPageDispose(() => { presentationNavigationEvents.abort(); liveCameraDisplay?.dispose(); liveCameraSetup?.close(); });
 const presentationEntry = document.createElement('button');
 presentationEntry.type = 'button'; presentationEntry.id = 'openScenePresentation';
 presentationEntry.className = 'function-center-action presentation-entry';

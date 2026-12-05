@@ -185,7 +185,8 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    const privateFile=["/model-converters.json","/video_ar_backend/.env","/video_ar_backend/dji_extractor_launcher.log","/acad.err"].includes(lower)||/^\/\.env(?:\.[^/]*)?$/.test(lower)&&lower!=="/.env.example"||/^\/docs\/temporary-works-upgrade\/assets-[^/]+\.json$/.test(lower)||/^\/video_ar_backend\/tools\/[^/]+\.zip$/.test(lower);
    const direct=privateFile||rawRoots.some(x=>(lower+"/").startsWith(x))||lower.startsWith("/@fs/")&&!['/node_modules/','/src/','/ar_v2/web/'].some(x=>lower.startsWith('/@fs/'+process.cwd().replaceAll('\\','/').toLowerCase()+x));
    if(direct)throw new ManagementError(403,"RAW_STORAGE_FORBIDDEN","请通过受控资料或模型接口访问文件");
-   if(!/^\/__(library|local_tiles|models|local_imagery|safety|diagnostics|engineering-components|underground-pipelines)(?:\/|$)/.test(path)){next();return;}
+   const liveCameraRoute=/^\/api\/live-camera(?:s|-poses)(?:\/|$)/.test(path);
+   if(!liveCameraRoute&&!/^\/__(library|local_tiles|models|local_imagery|safety|diagnostics|engineering-components|underground-pipelines)(?:\/|$)/.test(path)){next();return;}
    sameOrigin(req);const actor=authenticate(req,legacyProjectId);setManagementActor(req,actor,()=>authenticate(req,legacyProjectId));if(path==="/__safety/events"){next();return;}const read=req.method==="GET"||req.method==="HEAD";
    if(path.startsWith("/__diagnostics/")){allow(actor,req.method==="POST"?"read":"admin");next();return;}
    if(actor.taskIds!==undefined){
@@ -193,7 +194,8 @@ export function createManagementStore(options:ManagementStoreOptions={}){
     if(read&&sourceFile){const referenced=list(legacyProjectId,"evidence").find(e=>e.url===path&&visible(actor,e,"evidence"));if(referenced)authorizeEvidence(legacyProjectId,actor,referenced.id);if(!referenced)throw new ManagementError(403,"FILE_FORBIDDEN","原件或预览未关联当前授权任务");}
     else throw new ManagementError(403,"RESOURCE_SCOPE_FORBIDDEN","完整工程模型与目录需要单独的全项目授权");
    }
-   if(path.startsWith("/__underground-pipelines")){allow(actor,"models");allow(actor,"files");if(!read)allow(actor,"resource");}
+   if(liveCameraRoute){allow(actor,"media");if(!read)allow(actor,"resource");}
+   else if(path.startsWith("/__underground-pipelines")){allow(actor,"models");allow(actor,"files");if(!read)allow(actor,"resource");}
    else if(path.startsWith("/__local_tiles")||path.startsWith("/__models")||path.startsWith("/__safety/models")||path.startsWith("/__safety/model-optimization")||path.startsWith("/__engineering-components"))allow(actor,read?"models":"admin");
    else if(path.startsWith("/__local_imagery"))allow(actor,read?"models":"admin");
    else if(path.startsWith("/__safety"))allow(actor,read?"read":"field");

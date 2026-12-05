@@ -35,6 +35,7 @@ export const FUNCTION_CENTERS: readonly FunctionCenter[] = [
   ] },
   { id: 'inspection', title: '巡检融合中心', description: '视频与三维场景融合', entries: [
     { tab: 'videoar', title: '视频 AR', keywords: '视频 无人机 航迹 相机 校准 配准 投影 融合 抽帧' },
+    { tab: 'live-cameras', title: '监控机位', keywords: '现场实况 直播 摄像头 视频监控 机位 标定' },
   ] },
   { id: 'presentation', title: '展示汇报中心', description: '项目总览、沙盘与三维汇报', entries: [
     { tab: 'overview', title: '平台总览', keywords: '项目 总览 统计 汇总' },

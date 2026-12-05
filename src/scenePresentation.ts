@@ -77,7 +77,13 @@ export class ScenePresentation {
               <div class="sp-scene-caption"><span>三维工程场景</span><strong>拖动旋转 · 滚轮缩放</strong><button type="button" class="sp-motion-toggle" data-sp-effects aria-pressed="true">粒子：开</button></div>
               <label class="sp-basemap">底图<select data-sp-basemap aria-label="展示页底图"></select></label>
             </div>
-            <div class="sp-views" role="group" aria-label="展示视角">${views.map(([view, icon, label, title]) => `<button type="button" data-sp-view="${view}" aria-pressed="false" title="${title}">${workbenchIcon(icon)}${label}</button>`).join('')}</div>
+            <section class="sp-live-panel" data-sp-live-panel aria-label="现场摄像头" hidden>
+              <label>摄像头<select data-sp-camera aria-label="现场摄像头"></select></label>
+              <button type="button" data-sp-camera-retry hidden>重新连接</button>
+              <button type="button" data-sp-camera-setup hidden>设置机位</button>
+              <span role="status" data-sp-camera-status></span>
+            </section>
+            <div class="sp-views" role="group" aria-label="展示视角">${views.map(([view, icon, label, title]) => `<button type="button" data-sp-view="${view}" aria-pressed="false" title="${title}">${workbenchIcon(icon)}${label}</button>`).join('')}<button type="button" data-sp-live aria-expanded="false" aria-pressed="false" title="查看监控机位与直播投影">${workbenchIcon('video')}现场实况</button></div>
             <nav class="sp-scene-actions" aria-label="三维场景操作"><button type="button" data-sp-action="home">${workbenchIcon('home')}初始视角</button><button type="button" data-sp-action="display">${workbenchIcon('display')}对象目录</button><button type="button" data-sp-action="import">${workbenchIcon('tiles')}导入资料</button></nav>
           </div>
         </section>

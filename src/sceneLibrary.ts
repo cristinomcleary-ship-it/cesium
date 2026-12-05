@@ -2,8 +2,9 @@ import type { SavedReplaySettings } from "./videoArFusion";
 import type { SavedVideoOverlaySettings } from "./videoModelOverlay";
 import {
   Cartesian3, Cesium3DTileset, Color, CzmlDataSource, GeoJsonDataSource, IonResource,
-  KmlDataSource, Matrix4, Model, UrlTemplateImageryProvider, type Camera, type SceneMode, type Viewer,
+  KmlDataSource, Matrix4, Model, UrlTemplateImageryProvider, type Viewer,
 } from "cesium";
+import { capturePresentationCamera, restorePresentationCamera, type PresentationCamera } from './presentationCameraSnapshot';
 import { readCadImportInWorker } from "./cadImportWorkerClient";
 import type { CadLoadRegistry } from "./cadLoadRegistry";
 import { loadCadPrimitiveCollection } from "./cadPrimitiveLoader";
@@ -49,10 +50,6 @@ type Draft = { id: string; name: string; kind: LibraryKind; settings: LibrarySet
 type RestoreRequest = { context: string | undefined; slot?: 'imagery' | 'video'; sequence: number };
 export type VideoOverlaySaveProgress = { phase: "uploading" | "committing"; loaded: number; total: number };
 export type VideoOverlaySchemeSummary = { id: string; name: string; updatedAt: string; active: boolean; saving: boolean; error?: string };
-type PresentationCamera = {
-  mode: SceneMode; position: Cartesian3; direction: Cartesian3; up: Cartesian3; right: Cartesian3;
-  transform: Matrix4; frustum: Camera['frustum'];
-};
 function videoSchemeName(record: Pick<LibraryRecord, "name" | "settings">): string {
   const name = record.settings.video?.schemeName;
   return record.settings.video?.mode === "cc-overlay" && typeof name === "string" && name.trim() ? name.trim() : record.name;
@@ -120,24 +117,14 @@ export class SceneLibrary {
   /** Presentation presets own the camera only until the user returns to their workbench. */
   beginPresentationCamera(): void {
     if (this.presentationCamera) return;
-    const { camera, scene } = this.hooks.viewer;
-    this.presentationCamera = { mode: scene.mode, position: Cartesian3.clone(camera.position), direction: Cartesian3.clone(camera.direction),
-      up: Cartesian3.clone(camera.up), right: Cartesian3.clone(camera.right), transform: Matrix4.clone(camera.transform), frustum: camera.frustum.clone() };
+    this.presentationCamera = capturePresentationCamera(this.hooks.viewer);
   }
   endPresentationCamera(): void {
     const saved = this.presentationCamera;
     if (!saved) return;
-    const { camera, scene } = this.hooks.viewer;
-    camera.cancelFlight();
-    // 2D and Columbus world coordinates are projected, not ECEF. Restore in
-    // the original reference frame, including the orthographic map extent.
-    if (scene.mode === saved.mode) {
-      camera.lookAtTransform(saved.transform);
-      Cartesian3.clone(saved.position, camera.position); Cartesian3.clone(saved.direction, camera.direction);
-      Cartesian3.clone(saved.up, camera.up); Cartesian3.clone(saved.right, camera.right);
-      camera.frustum = saved.frustum.clone();
+    this.hooks.viewer.camera.cancelFlight();
+    if (restorePresentationCamera(this.hooks.viewer, saved)) {
       this.restoredPresentationCamera = saved;
-      scene.requestRender();
     }
     this.presentationCamera = undefined;
   }

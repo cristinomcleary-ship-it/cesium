@@ -106,7 +106,7 @@ function fixture(onAction = () => false) {
   const header = doc.createElement('header'); header.className = 'app-header';
   const nav = doc.createElement('nav'); nav.className = 'tabs'; nav.setAttribute('aria-label', '原功能菜单');
   shell.append(header); header.append(nav);
-  const ids = ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'underground-pipelines', 'machinery', 'rail-safety', 'tiles', 'gis', 'videoar', 'markup', 'report'];
+  const ids = ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'underground-pipelines', 'machinery', 'rail-safety', 'tiles', 'gis', 'videoar', 'live-cameras', 'markup', 'report'];
   const tabs = new Map(ids.map(id => {
     const button = doc.createElement('button'); button.className = id === 'cad' ? 'tab active' : 'tab'; button.dataset.tab = id; button.textContent = id;
     nav.append(button); return [id, button];
@@ -134,7 +134,7 @@ test('installer moves original nodes once, preserves listeners and fully restore
   const f = fixture();
   try {
     assert.equal(f.nav.parentElement, f.shell);
-    assert.equal(f.nav.querySelectorAll('.tab').length, 13);
+    assert.equal(f.nav.querySelectorAll('.tab').length, 14);
     for (const [id, original] of f.tabs) assert.equal(f.nav.querySelector(`[data-tab="${id}"]`), original);
     assert.equal(installFunctionCenters(f.nav, { onAction: () => true }), f.controller);
     assert.equal(f.nav.querySelectorAll('details').length, 6);

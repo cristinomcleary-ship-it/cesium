@@ -1,0 +1,14 @@
+.live-camera-setup [hidden] { display: none !important; }
+.live-camera-setup form, .live-camera-setup fieldset { display: grid; gap: 12px; min-width: 0; }
+.live-camera-setup fieldset { padding: 0; margin: 0; border: 0; }
+.live-camera-setup form label { margin: 0; min-width: 0; }
+.live-camera-setup .live-camera-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.live-camera-setup .live-camera-fields input { width: 100%; min-width: 0; box-sizing: border-box; }
+.live-camera-setup .live-camera-status {
+  padding: 9px 12px; margin: 0 0 14px; border-left: 3px solid var(--wb-accent, #66def2);
+  background: var(--wb-field, #0b2336); color: var(--wb-text, #d9eaf3); line-height: 1.5;
+}
+.live-camera-setup .live-camera-status.is-error { border-left-color: #f3be62; color: #ffe0aa; }
+.live-camera-setup .hint { margin: 0; }
+.live-camera-setup [data-reload] { margin-bottom: 12px; }
+.live-camera-setup fieldset:disabled { opacity: .8; }
