@@ -5,7 +5,7 @@ import { readMachineryState } from "./machineryScene";
 import type { RailSafetyConstructionClass, RailSafetyDefinition, RailSafetyPolygon, RailSafetyPosition, RailSafetyPositionSample, RailSafetyPositioningResult, RailSafetyRecord } from "./railSafetyTypes";
 import { RAIL_SAFETY_CONSTRUCTION_LABELS, RAIL_SAFETY_DECLARED_CONSTRUCTION_LABELS, RAIL_SAFETY_MAX_REFERENCES, RAIL_SAFETY_MAX_VERTICES } from "./railSafetyTypes";
 import { RailSafetyScene, type RailSafetyMachineResult } from "./railSafetyScene";
-import type { RailSafetyFallDemoSnapshot } from "./railSafetyFallDemo";
+import type { RailSafetyFallDemoPatch, RailSafetyFallDemoSnapshot } from "./railSafetyFallDemo";
 import { captureFallExportCamera, createFallExportProject, parseFallExportProject, restoreFallExportCamera, validateFallExportReplayScope, type FallExportSceneReference, type RailSafetyFallExportProject } from "./railSafetyFallExportProject";
 import { SceneVideoRecorder, downloadSceneVideo, type SceneVideoRecorderSnapshot, type SceneVideoResult } from "./sceneVideoRecorder";
 import { normalizeRailSafetyDisplay, readRailSafetyDisplay, writeRailSafetyDisplay, type RailSafetyDisplaySettings } from "./railSafetyDisplay";
@@ -28,6 +28,13 @@ type Tab = "machine" | "guard" | "limit";
 type ObjectSection = "configuration" | "analysis" | "documents" | "display" | "risk";
 type Draft = { id: string; name: string; taskId?: string; revision?: number; definition: RailSafetyDefinition };
 type FallDemoState = RailSafetyFallDemoSnapshot;
+export type PresentationFallDemoSession = {
+  set(patch: RailSafetyFallDemoPatch): void;
+  reset(): void;
+  /** Explicitly frame the current machine and its sweep using only the scene camera. */
+  frame(): void;
+  stop(): void;
+};
 export type RailSafetyPanelContext = {
   projectId: string; actorId?: string; records: readonly ManagementRecord[];
   resources: readonly ManagementRecord[]; tasks: readonly ManagementRecord[];
@@ -113,6 +120,11 @@ export class RailSafetyPanel {
   private readonly positioningTimer: ReturnType<typeof setInterval>;
   private pickingPurpose?: "simulation" | "workArea" | "machineRange";
   private fallDemo?: FallDemoState;
+  private presentationDemo?: {
+    onChange: (state: FallDemoState) => void;
+    isAvailable: () => boolean;
+    stopObserving: () => void;
+  };
   private readonly fallRecorder: SceneVideoRecorder;
   private fallRecording?: SceneVideoRecorderSnapshot;
   private fallExportPhase: "idle" | "preparing" | "recording" | "finishing" = "idle";
@@ -200,7 +212,7 @@ export class RailSafetyPanel {
         if (this.destroyed || !this.context.canView) return;
         this.results = results; this.renderStats(); this.renderResults(); this.renderConstructionStatus(); this.renderOperations(); this.options.onDisplayChange?.();
       },
-      onFallDemoChange: state => { if (!this.destroyed) { this.fallDemo = state; this.checkFallExport(state); this.updateFallDemo(); } },
+      onFallDemoChange: state => this.fallDemoChanged(state),
       onPickingChange: picking => {
         if (this.destroyed) return;
         this.setPicking(picking);
@@ -323,6 +335,73 @@ export class RailSafetyPanel {
       });
     });
   }
+  private fallDemoChanged(state: FallDemoState) {
+    if (this.destroyed) return;
+    this.fallDemo = state;
+    this.checkFallExport(state);
+    this.updateFallDemo();
+    const session = this.presentationDemo;
+    if (!state.active && session) {
+      this.presentationDemo = undefined;
+      session.stopObserving();
+    }
+    session?.onChange(state);
+  }
+
+  /** Use the same read-only fall scene without selecting a workbench object or opening its editor. */
+  startPresentationFallDemo(resourceId: string, onChange: (state: FallDemoState) => void, canPresent: () => boolean): PresentationFallDemoSession | undefined {
+    const entities = this.options.machineryEntities;
+    const model = entities?.getById(`machinery:${resourceId}`);
+    if (!model || !entities) return;
+    const { projectId, actorId } = this.context;
+    const modelVisible = () => model.isShowing && !!model.position && !!model.model && entities.getById(model.id) === model;
+    const isAvailable = () => !this.destroyed && !this.opened && !this.busy && !this.picking && !this.dirty
+      && !!actorId && this.context.actorId === actorId && this.context.projectId === projectId
+      && this.context.active && this.context.canView && canPresent() && modelVisible()
+      && this.resources().some(record => record.id === resourceId && !record.deletedAt);
+    if (!isAvailable()) return;
+    if (this.presentationDemo) {
+      this.scene.stopFallDemo();
+      // A stop callback may immediately hand the scene to another owner.
+      if (this.presentationDemo || !isAvailable()) return;
+    }
+    let manuallyControlled = false, visibilityQueued = false, failure: string | undefined;
+    const session = {
+      isAvailable,
+      onChange: (state: FallDemoState) => onChange(failure && !state.active ? { ...state, error: failure } : state),
+      stopObserving: entities.collectionChanged.addEventListener(() => {
+        if (visibilityQueued || modelVisible()) return;
+        visibilityQueued = true;
+        // A depth-pick pass can hide and restore every model inside one synchronous turn.
+        queueMicrotask(() => {
+          visibilityQueued = false;
+          if (!modelVisible()) stop();
+        });
+      }),
+    };
+    this.presentationDemo = session;
+    const stop = () => { if (this.presentationDemo === session) this.scene.stopFallDemo(); };
+    const current = () => {
+      if (this.presentationDemo !== session) return false;
+      if (isAvailable()) return true;
+      stop();
+      return false;
+    };
+    void this.scene.startFallDemo(resourceId).then(started => {
+      if (!current()) return;
+      if (!started) stop();
+      else if (!manuallyControlled) this.scene.setFallDemo({ playing: true });
+    }).catch(error => {
+      failure = errorText(error);
+      stop();
+    });
+    return {
+      set: patch => { if (current() && !this.fallDemo?.loading) { manuallyControlled = true; this.scene.setFallDemo(patch); } },
+      reset: () => { if (current() && !this.fallDemo?.loading) { manuallyControlled = true; this.scene.resetFallDemo(); } },
+      frame: () => { if (current() && this.fallDemo?.active && !this.fallDemo.loading) this.scene.frameFallDemo('oblique'); },
+      stop,
+    };
+  }
   /** Risk entry is a read operation. Registering a problem still requires an explicit action. */
   openMachineRisk(resourceId: string): boolean {
     return this.openFieldObject("machine", resourceId, () => {
@@ -406,6 +485,7 @@ export class RailSafetyPanel {
     const displayScopeChanged = previous.projectId !== context.projectId || previous.actorId !== context.actorId;
     const reset = previous.projectId !== context.projectId || previous.actorId !== context.actorId || (previous.canView && !context.canView) || (previous.canEdit && !context.canEdit) || (previous.active && !context.active);
     this.context = context;
+    if (!reset && this.presentationDemo && !this.presentationDemo.isAvailable()) this.scene.stopFallDemo();
     if (displayScopeChanged) {
       this.workspaceView = "objects"; this.taskScopeKey = ""; this.issueFilter = "open";
       this.display = readRailSafetyDisplay(context.projectId, context.actorId);
@@ -460,11 +540,13 @@ export class RailSafetyPanel {
   open() {
     if (this.destroyed || !this.context.canView || !this.context.active) return;
     this.opened = true; this.root.hidden = false;
+    if (this.presentationDemo) this.scene.stopFallDemo();
     this.options.onOpenChange?.(true);
     if (this.workspaceView === "objects" && !this.draft && this.tab === "machine" && this.resources()[0]) this.select(this.resources()[0].id);
     else this.render();
   }
   close(): boolean {
+    if (!this.opened && this.presentationDemo) this.scene.stopFallDemo();
     if (!this.opened || this.destroyed) return true;
     if (this.isBusy) { this.message("正在保存配置或机械资料，请稍后关闭。", true); return false; }
     return this.requestDiscard(() => this.closeNow(), "关闭面板会放弃尚未保存的配置。已保存的范围仍显示在场景中。");
@@ -472,6 +554,7 @@ export class RailSafetyPanel {
   private closeNow() { this.cancelFallExport("已关闭演示，动画导出已取消"); this.scene.stopFallDemo(); this.clearDraft(); this.opened = false; this.root.hidden = true; this.controls(); this.options.onOpenChange?.(false); }
   dispose() {
     if (this.destroyed) return;
+    if (this.presentationDemo) this.scene.stopFallDemo();
     this.guardReplay?.close(); this.guardHistory.close();
     this.cancelFallExport("动画导出已取消"); this.clearCompletedFallExport(); this.fallRecorder.destroy();
     ++this.generation; this.scene.cancelPicking(); this.destroyed = true; clearInterval(this.positioningTimer); this.positioningClient.dispose(); this.positioning.clear(); this.events.abort(); this.documents.dispose(); this.scene.dispose(); this.root.remove(); this.setPicking(false);

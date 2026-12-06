@@ -7,7 +7,7 @@ import { installRenderErrorRecovery, renderErrorSummaryHtml } from "./renderErro
 import { detectsSoftwareRenderer, installCameraNavigationPerformance } from "./cameraNavigationPerformance";
 import { CursorCoordinates } from "./cursorCoordinates";
 import { pickMachinerySurface } from "./machinerySurfacePicker";
-import { SceneDisplayPanel, type SceneDisplayItem } from "./sceneDisplayPanel";
+import { SceneDisplayPanel } from "./sceneDisplayPanel";
 import { installWorkbenchCategories } from "./panelCategories";
 import "./panelCategories.css";
 import { ModelQualityTracker, type ModelQualityState } from "./modelQualityState";
@@ -98,7 +98,7 @@ import { installFunctionCenters, type FunctionCenterAction, type FunctionCenters
 import './functionCenters.css';
 import './workbenchTheme.css';
 import { workbenchIcon } from './workbenchIcons';
-import { ScenePresentation, type ScenePresentationAction } from './scenePresentation';
+import { ScenePresentation, type ScenePresentationAction, type ScenePresentationItem } from './scenePresentation';
 import { combinedSceneBounds, presentationOverrides, viewLayerVisible, type PresentationView } from './scenePresentationViews';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
@@ -118,7 +118,7 @@ let scenePresentation: ScenePresentation | undefined;
 let liveCameraDisplay: LiveCameraDisplay | undefined;
 let liveCameraSetup: LiveCameraSetup | undefined;
 let requestedCameraSetupId: string | undefined;
-let scenePresentationItems: readonly SceneDisplayItem[] = [];
+let scenePresentationItems: readonly ScenePresentationItem[] = [];
 let scenePresentationReady = false;
 let scenePresentationError: string | undefined;
 let presentationView: PresentationView | undefined;
@@ -3516,7 +3516,7 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
         onDisplayMount: host => { sceneDisplayPanel?.mount(host ?? $("#workbenchDisplayHost")); scheduleSceneDisplay(); },
         onChange: renderWorkbenchMachinery,
         onPanelChange: setWorkbenchMachineryPanelOpen,
-        canSelectSceneObject: () => !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen && !engineeringComponents?.isPicking && !undergroundPipelines?.isPicking
+        canSelectSceneObject: () => !scenePresentation?.isOpen && !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen && !engineeringComponents?.isPicking && !undergroundPipelines?.isPicking
           && (document.querySelector<HTMLButtonElement>('#markupCancelDrawing')?.disabled ?? true),
         getSceneResources: () => imports.filter(isImportAllowed).map(layer => ({ id: layer.id, name: layer.name, kind: layer.kind, visible: isImportDisplayed(layer) })),
         pickMachineryPosition: pixel => pickMachinerySurface(viewer, pixel, imports.flatMap(item => {
@@ -3750,7 +3750,7 @@ function syncSceneDisplay(): void {
   engineeringComponents?.synchronize();
   if (!sceneDisplayPanel) return;
   const state = managementWorkspace?.getWorkbenchMachineryState();
-  const items: SceneDisplayItem[] = [];
+  const items: ScenePresentationItem[] = [];
   const context = JSON.stringify([state?.projectId, state?.actorId]);
   const localRemoval = (action: {remove: () => void | Promise<void>; detail: string} | undefined) => {
     if (!action || (state && !state.canEdit)) return undefined;
@@ -3823,6 +3823,7 @@ function syncSceneDisplay(): void {
   for (const { record, machinery } of state?.resources ?? []) items.push({ ...managementWorkspace?.getDisplayObjectRemoval('machine', record.id), removalDescription: managementWorkspace?.getDisplayObjectRemoval('machine', record.id)?.detail, id: `machine:${record.id}`, name: record.name, category: '施工机械', visible: machinery?.visible !== false, visibilityAvailable: !!machinery,
     detail: `${machinery ? `已布置 · ${{ crane: '吊机', pile: '桩机', excavator: '挖机' }[machinery.assetId]}` : record.machinery ? '配置待检查，请重新保存机械参数' : '尚未布置，请配置并保存位置与尺寸'} · 识别号：${record.equipmentCode || '待补充'}`,
     locate: machinery ? async () => { await managementWorkspace?.locateWorkbenchMachinery(record.id); } : undefined,
+    startFallDemo: machinery ? onChange => managementWorkspace?.startPresentationFallDemo(record.id, onChange) : undefined,
     edit: async () => { if (managementWorkspace?.isOpen) { await managementWorkspace.editFieldObject('machine', record.id); return; } requestedMachineryRecord = record.id; document.querySelector<HTMLButtonElement>('.tab[data-tab="machinery"]')?.click(); } });
   const categories: Record<string,string> = { personnel: '防护人员', responsibility: '防护责任区', workArea: '人员工作区', limit: '铁路安全限界', envelope: '机械倾覆范围', machineWorkRange: '机械工作范围', machineActivity: '机械活动范围', constructionZone: '施工分类区域' };
   for (const object of managementWorkspace?.getWorkbenchDisplayObjects() ?? []) items.push({ ...managementWorkspace?.getDisplayObjectRemoval(object.kind, object.id), id: object.key, name: object.name, category: categories[object.kind] ?? object.kind, visible: true,
@@ -4036,15 +4037,17 @@ liveCameraDisplay = new LiveCameraDisplay(scenePresentation.root, viewer, {
   },
 });
 scenePresentation.root.querySelector('[data-sp-live]')!.addEventListener('click', () => {
+  scenePresentation?.closeFallDemo();
   if (liveCameraDisplay?.isOpen) { liveCameraDisplay.close(); return; }
   pendingPresentationView = undefined;
   void liveCameraDisplay?.open();
 }, { signal: presentationNavigationEvents.signal });
-window.addEventListener('pagehide', () => liveCameraDisplay?.close(), { signal: presentationNavigationEvents.signal });
+window.addEventListener('pagehide', () => { liveCameraDisplay?.close(); scenePresentation?.closeFallDemo(); }, { signal: presentationNavigationEvents.signal });
 const cancelPendingView = () => { pendingPresentationView = undefined; liveCameraDisplay?.cancelPending(); };
 // morphStart precedes Cesium's coordinate-system change. Let the requested
 // map mode start from the workbench camera, then recapture it in the new mode.
 const stopPresentationMorphStart = viewer.scene.morphStart.addEventListener(() => {
+  scenePresentation?.closeFallDemo();
   if (liveNavigation.isChangingMode) return;
   liveNavigation.onExternalMorphStart();
   liveCameraDisplay?.close();
@@ -4060,7 +4063,7 @@ for (const event of ['pointerdown', 'wheel', 'keydown']) {
   viewer.canvas.addEventListener(event, cancelPendingView, { passive: true, signal: presentationNavigationEvents.signal });
 }
 scenePresentation.root.addEventListener('click', event => {
-  if ((event.target as Element).closest('[data-sp-object]')) { liveCameraDisplay?.close(); cancelPendingView(); }
+  if ((event.target as Element).closest('[data-sp-object], [data-sp-fall]')) { liveCameraDisplay?.close(); cancelPendingView(); }
 }, { capture: true, signal: presentationNavigationEvents.signal });
 onPageDispose(() => { presentationNavigationEvents.abort(); liveCameraDisplay?.dispose(); liveCameraSetup?.close(); });
 const presentationEntry = document.createElement('button');

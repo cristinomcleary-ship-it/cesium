@@ -5,7 +5,8 @@ import { Cartesian2, Cartesian3, Color, ConstantPositionProperty, ConstantProper
 import { ManagementStudio } from './managementStudio';
 import { readMachineryState, type MachineryPlacementPick } from './machineryScene';
 import { MachineryPanel } from './machineryPanel';
-import { RailSafetyPanel } from './railSafetyPanel';
+import { RailSafetyPanel, type PresentationFallDemoSession } from './railSafetyPanel';
+import type { RailSafetyFallDemoSnapshot } from './railSafetyFallDemo';
 import type { MachineryMetadata } from './machineryTypes';
 import { MANAGEMENT_API, type ManagementCommandType } from './managementTypes';
 import type { ManagementSession, ManagementSnapshot } from './managementTypes';
@@ -373,6 +374,12 @@ export class ManagementWorkspace {
   }
   locateRailDisplayObject(id: string) { return this.railSafety.locateDisplayObject(id); }
   getMachineryPresentationBounds() { return this.machinery.getPresentationBounds(); }
+  startPresentationFallDemo(resourceId: string, onChange: (state: RailSafetyFallDemoSnapshot) => void): PresentationFallDemoSession | undefined {
+    const canPresent = () => !this.disposed && !this.active && !this.machinery.isOpen && !this.machinery.isPicking
+      && this.data?.projectId === 'safety:project' && !!this.session?.permissions.includes('models');
+    if (!canPresent()) return;
+    return this.railSafety.startPresentationFallDemo(resourceId, onChange, canPresent);
+  }
   setMachineryPresentationVisible(value: boolean | undefined) { this.machinery.setPresentationVisible(value); }
   selectRailDisplayObject(kind: string, id: string) { this.railSafety.selectDisplayObject(kind, id); }
 

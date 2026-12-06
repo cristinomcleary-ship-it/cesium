@@ -176,6 +176,28 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 }
 .sp-column { display: grid; grid-template-rows: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, .92fr); gap: 22px; min-width: 0; min-height: 0; }
 .sp-right { grid-template-rows: minmax(0, .95fr) minmax(0, 1.12fr) minmax(0, .9fr); }
+.sp-machine-row { border-bottom: 1px solid #23567d66; padding-bottom: 7px; }
+.scene-presentation .sp-fall-entry { display: block; margin: 0 0 0 auto; padding: 5px 12px; min-height: 32px; color: #a8efff; border-color: #307c9c; background: #0a2f46; }
+.sp-right.has-fall-demo { grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr); }
+.sp-right.has-fall-demo > .sp-panel:first-child,
+.sp-right.has-fall-demo > .sp-panel:nth-child(3) { display: none; }
+.sp-fall-demo[hidden] { display: none !important; }
+.sp-fall-demo { order: -1; min-width: 0; min-height: 0; overflow: auto; padding: 16px; border: 1px solid #367b9b; background: #071d30f5; pointer-events: auto; scrollbar-width: thin; }
+.sp-fall-demo header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sp-fall-demo header small { color: #7bdff3; font-size: 12px; }
+.sp-fall-demo h2 { margin: 3px 0 0; font-size: 17px; overflow-wrap: anywhere; }
+.sp-fall-demo header button { flex-shrink: 0; min-height: 34px; padding: 5px 10px; }
+.sp-fall-status { margin: 12px 0; color: #a9c9dc; font-size: 12px; }
+.sp-fall-status.is-error { color: #ffc59b; }
+.sp-fall-angle { display: block; font-size: 13px; }
+.sp-fall-angle output { float: right; color: #8beaff; font: 20px/1.2 Consolas, monospace; }
+.sp-fall-angle input { width: 100%; margin: 13px 0; accent-color: #59ddf5; }
+.sp-fall-direction { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.sp-fall-direction input { width: 82px; min-height: 34px; padding: 5px 8px; color: #e3f3ff; background: #061322; border: 1px solid #367b9b; }
+.sp-fall-actions { display: flex; gap: 8px; margin-top: 14px; }
+.sp-fall-actions button { flex: 1; min-height: 36px; }
+.sp-fall-actions button:first-child { color: #b4f4ff; background: #10455a; border-color: #4296b4; }
+.sp-fall-note { margin: 12px 0 0; font-size: 11px; line-height: 1.7; color: #96b5ca; }
 .sp-panel {
   position: relative;
   isolation: isolate;
@@ -573,6 +595,8 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-header-left > button, .sp-header-left .sp-record-toggle { padding-inline: 8px; }
 }
 @media (max-width: 760px) {
+  .sp-right.has-fall-demo { grid-template-rows: auto auto; }
+  .sp-fall-demo { min-height: 320px; }
   .sp-header { grid-template-columns: auto minmax(0, 1fr) auto; }
   .sp-header-left { display: flex; grid-column: 1; grid-row: 1; padding: 0; }
   .sp-header-left .sp-brand, .sp-header-left > button { display: none; }

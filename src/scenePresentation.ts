@@ -4,13 +4,15 @@ import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentationEffects } from './scenePresentationEffects';
 import { PresentationScreenRecorder } from './presentationScreenRecorder';
 import type { PresentationView } from './scenePresentationViews';
+import { ScenePresentationFallDemo, type StartPresentationFallDemo } from './scenePresentationFallDemo';
 import './scenePresentation.css';
 
 export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'import' | 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
+export type ScenePresentationItem = SceneDisplayItem & { startFallDemo?: StartPresentationFallDemo };
 export type ScenePresentationSnapshot = {
   contextKey?: string;
   projectName: string;
-  items: readonly SceneDisplayItem[];
+  items: readonly ScenePresentationItem[];
   overrides: Readonly<Record<string, boolean>>;
   ready: boolean;
   view?: PresentationView;
@@ -54,6 +56,7 @@ export class ScenePresentation {
   private readonly basemap: HTMLSelectElement;
   private readonly effects: ScenePresentationEffects;
   private readonly recording: PresentationScreenRecorder;
+  private readonly fallDemo: ScenePresentationFallDemo;
   private readonly listeners: (() => void)[] = [];
 
   constructor(container: HTMLElement, private readonly options: Options) {
@@ -100,6 +103,11 @@ export class ScenePresentation {
       </main>
       <footer class="sp-footer"><span data-sp-state role="status">正在读取场景资料…</span><span data-sp-updated>正在读取场景</span></footer>`;
     container.append(this.root);
+    this.fallDemo = new ScenePresentationFallDemo(this.node('.sp-right'), id => {
+      const entry = [...this.root.querySelectorAll<HTMLButtonElement>('[data-sp-fall]')]
+        .find(button => button.dataset.spFall === id && !button.disabled);
+      (entry ?? this.search).focus({ preventScroll: true });
+    });
     this.recording = new PresentationScreenRecorder(this.node('.sp-record'));
     this.clock = this.node('[data-sp-clock]');
     this.objects = this.node('[data-sp-objects]');
@@ -118,16 +126,22 @@ export class ScenePresentation {
       const button = (event.target as Element).closest<HTMLButtonElement>('button');
       if (!button || button.disabled) return;
       if (button.dataset.spAction) {
+        this.closeFallDemo();
         const action = button.dataset.spAction as ScenePresentationAction;
         if (action === 'workbench') this.close();
         else this.options.onAction(action);
       } else if (button.dataset.spView) {
+        this.closeFallDemo();
         this.options.onView(button.dataset.spView as PresentationView);
       } else if (button.dataset.spCategory) {
         this.search.value = button.dataset.spCategory;
         this.renderObjects();
         this.search.focus({ preventScroll: true });
         this.search.closest('.sp-panel')?.scrollIntoView({ block: 'nearest' });
+      } else if (button.dataset.spFall) {
+        const item = this.snapshot.items.find(item => item.id === button.dataset.spFall);
+        if (!item?.startFallDemo || item.visibilityAvailable === false || !(this.snapshot.overrides[item.id] ?? item.visible)) return;
+        this.fallDemo.open(item.id, item.name, item.startFallDemo);
       } else if (button.dataset.spObject) {
         const item = this.snapshot.items.find(item => item.id === button.dataset.spObject);
         if (!item?.locate || item.visibilityAvailable === false || !(this.snapshot.overrides[item.id] ?? item.visible)) return;
@@ -145,6 +159,7 @@ export class ScenePresentation {
     this.listen(document, 'keydown', event => {
       if (this.openState && (event as KeyboardEvent).key === 'Escape') {
         event.preventDefault();
+        if (this.fallDemo.close(true)) return;
         if (!this.recording.dismiss()) this.close();
       }
     });
@@ -156,6 +171,7 @@ export class ScenePresentation {
     target.addEventListener(type, listener); this.listeners.push(() => target.removeEventListener(type, listener));
   }
   get isOpen(): boolean { return this.openState; }
+  closeFallDemo(): void { this.fallDemo.close(); }
 
   open(): boolean {
     if (this.disposed) return false;
@@ -176,6 +192,7 @@ export class ScenePresentation {
 
   close(restoreFocus = true): void {
     if (!this.openState) return;
+    this.closeFallDemo();
     this.openState = false;
     this.recording.setActive(false);
     this.root.hidden = true;
@@ -188,9 +205,14 @@ export class ScenePresentation {
 
   setSnapshot(snapshot: ScenePresentationSnapshot): void {
     if (this.disposed) return;
-    if (this.snapshot.contextKey !== snapshot.contextKey) this.recording.reset();
+    if (this.snapshot.contextKey !== snapshot.contextKey) { this.recording.reset(); this.closeFallDemo(); }
+    const selected = this.fallDemo.selectedItemId;
+    if (selected) {
+      const item = snapshot.items.find(item => item.id === selected);
+      if (!item?.startFallDemo || item.visibilityAvailable === false || !(snapshot.overrides[selected] ?? item.visible)) this.closeFallDemo();
+    }
     this.snapshot = {...snapshot, items:[...snapshot.items], overrides:{...snapshot.overrides}};
-    const signature = JSON.stringify([snapshot.projectName, snapshot.ready, snapshot.error, snapshot.view, snapshot.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, !!item.locate, item.detail]), snapshot.overrides]);
+    const signature = JSON.stringify([snapshot.projectName, snapshot.ready, snapshot.error, snapshot.view, snapshot.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, !!item.locate, !!item.startFallDemo, item.detail]), snapshot.overrides]);
     if (signature === this.signature) return;
     this.signature = signature;
     if (this.openState) this.render();
@@ -252,7 +274,9 @@ export class ScenePresentation {
   }
 
   private renderObjects(): void {
-    const focusedId = this.objects.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.spObject : undefined;
+    const focused = this.objects.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+    const focusedId = focused?.dataset.spObject ?? focused?.dataset.spFall;
+    const focusedDemo = !!focused?.dataset.spFall;
     const query = this.search.value.trim().toLocaleLowerCase();
     const filtered = this.snapshot.items.filter(item => `${item.name} ${item.category}`.toLocaleLowerCase().includes(query));
     const shown = filtered.slice(0, 60);
@@ -262,11 +286,12 @@ export class ScenePresentation {
       const canLocate = visible && !!item.locate;
       const unavailable = item.category === '地下管线' ? '显示未就绪' : '未布置';
       const unavailableTitle = item.category === '地下管线' ? item.detail || unavailable : '尚未布置';
-      return `<button class="sp-object" type="button" data-sp-object="${safe(item.id)}" ${canLocate ? '' : 'disabled'} title="${safe(item.name)} · ${canLocate ? '定位对象' : !placed ? safe(unavailableTitle) : !visible ? '对象已隐藏，请到对象目录调整显示' : '请到对象目录查看'}"><i class="${visible ? 'is-visible' : ''}"></i><span><strong>${safe(item.name)}</strong><small>${safe(item.category)} · ${!placed ? unavailable : visible ? '已显示' : '已隐藏'}</small></span><b>${canLocate ? '定位' : '—'}</b></button>`;
+      const locate = `<button class="sp-object" type="button" data-sp-object="${safe(item.id)}" ${canLocate ? '' : 'disabled'} title="${safe(item.name)} · ${canLocate ? '定位对象' : !placed ? safe(unavailableTitle) : !visible ? '对象已隐藏，请到对象目录调整显示' : '请到对象目录查看'}"><i class="${visible ? 'is-visible' : ''}"></i><span><strong>${safe(item.name)}</strong><small>${safe(item.category)} · ${!placed ? unavailable : visible ? '已显示' : '已隐藏'}</small></span><b>${canLocate ? '定位' : '—'}</b></button>`;
+      return item.startFallDemo ? `<div class="sp-machine-row">${locate}<button class="sp-fall-entry" type="button" data-sp-fall="${safe(item.id)}" ${visible ? '' : 'disabled'} aria-label="${safe(item.name)}倾覆演示">倾覆演示</button></div>` : locate;
     }).join('') : `<p class="sp-empty">${!this.snapshot.ready ? '正在读取对象…' : query ? '没有匹配的对象' : '暂无工程对象<br>导入资料或在工作台布置对象后显示'}</p>`;
     this.node('[data-sp-results]').textContent = this.snapshot.ready ? `共 ${number(filtered.length)} 项${filtered.length > shown.length ? ' · 此处显示前 60 项，更多请搜索或打开对象目录' : ' · 可定位对象点击查看'}` : '等待场景载入';
     if (focusedId) {
-      const next = [...this.objects.querySelectorAll<HTMLButtonElement>('button')].find(button => button.dataset.spObject === focusedId && !button.disabled);
+      const next = [...this.objects.querySelectorAll<HTMLButtonElement>('button')].find(button => (focusedDemo ? button.dataset.spFall : button.dataset.spObject) === focusedId && !button.disabled);
       (next ?? this.search).focus({preventScroll:true});
     }
   }
@@ -275,6 +300,7 @@ export class ScenePresentation {
     if (this.disposed) return;
     this.close(false); this.disposed = true;
     this.recording.dispose();
+    this.fallDemo.dispose();
     this.effects.dispose();
     for (const release of this.listeners.splice(0)) release();
     this.root.remove();
