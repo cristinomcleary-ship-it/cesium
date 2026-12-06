@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { Cartesian3, Entity, JulianDate, Matrix3, Matrix4, Quaternion } from 'cesium';
+import * as Cesium from 'cesium';
+import { Axis, Cartesian3, Entity, JulianDate, Matrix3, Matrix4, Quaternion } from 'cesium';
 import { loadMachineryAsset } from './machinery/assets';
 import { defaultMachineryParameters, resolveMachineryParameters } from './machinery/engine';
+import { evaluateMachineryRuntimePositions } from './machinery/runtimeGeometry';
 import type { LoadedMachineryAsset, MachineryModelId } from './machinery/types';
 import { MachineryScene } from './machineryScene';
 import { MACHINERY_ASSET_VERSION, type MachineryMetadata } from './machineryTypes';
 import { computeMachineryFallEnvelope, convexHull } from './railSafetyGeometry';
-import { computeRailSafetyFallDemoPose, prepareRailSafetyFallDemo, type PreparedRailSafetyFallDemo, type RailSafetyFallDemoPose } from './railSafetyFallDemoGeometry';
+import { computeRailSafetyFallDemoPose, defaultRailSafetyFallDirection, prepareRailSafetyFallDemo, type PreparedRailSafetyFallDemo, type RailSafetyFallDemoPose } from './railSafetyFallDemoGeometry';
 import { computeRailSafetyFallProjection, resolveRailSafetyFallAxis } from './railSafetyFallProjection';
 
 const origin = { longitude: 121.47, latitude: 31.23, height: 112 };
@@ -44,6 +46,73 @@ function moveAttached(prepared: PreparedRailSafetyFallDemo, pose: RailSafetyFall
   const local = Matrix3.multiplyByVector(inverse, Cartesian3.subtract(original, prepared.initialPosition, new Cartesian3()), new Cartesian3());
   return Cartesian3.add(pose.position, Matrix3.multiplyByVector(Matrix3.fromQuaternion(pose.orientation), local, new Cartesian3()), new Cartesian3());
 }
+
+test('default crane fall tips the posed boom head toward its ground projection around a perpendicular outer support line', async () => {
+  const asset = await model('crane');
+  const config = asset.config;
+  assert.equal(config.type, 'crane');
+  // A rigid head vertex, excluding rope and hanging hook, travels along the actual
+  // telescoping centreline. Compare that motion in world coordinates, independently
+  // of the telemetry yaw conversion used to choose the default.
+  const headIndex = asset.partIds.findIndex((part, i) => part === 2 &&
+    config.elevation.boom_vertex_ranges.some(([start, count]) => i >= start && i < start + count));
+  assert.ok(headIndex >= 0);
+  const { ModelUtility } = Cesium as unknown as {
+    ModelUtility: { getAxisCorrectionMatrix(up: number, forward: number, result: Matrix4): Matrix4 };
+  };
+  const correction = ModelUtility.getAxisCorrectionMatrix(Axis.Y, Axis.Z, new Matrix4());
+  for (const [heading, slew, elevation] of [[0, 0, 30], [37, 90, 45], [176, 52, 72], [359, 241, 89.99], [359, 241, 90]]) {
+    const state = metadata(asset, heading);
+    state.parameters = resolveMachineryParameters(asset, state.parameters,
+      { boom_length_m: 8, boom_rotation_deg: slew, boom_elevation_deg: elevation }, { proportional: false });
+    const prepared = prepareRailSafetyFallDemo(asset, state);
+    const world = Matrix4.fromRotationTranslation(Matrix3.fromQuaternion(prepared.initialOrientation), prepared.initialPosition);
+    const modelToWorld = Matrix4.multiply(world, correction, new Matrix4());
+    const worldToEnu = Matrix4.inverseTransformation(prepared.tangentToWorld, new Matrix4());
+    const head = (parameters: typeof state.parameters) => {
+      const positions = evaluateMachineryRuntimePositions(asset, parameters);
+      const offset = headIndex * 3;
+      return new Cartesian3(positions[offset], positions[offset + 1], positions[offset + 2]);
+    };
+    function extensionInEnu(parameters: typeof state.parameters) {
+      const extended = resolveMachineryParameters(asset, parameters,
+        { boom_length_m: parameters.boom_length_m + 1 }, { proportional: false });
+      const displacement = Cartesian3.subtract(head(extended), head(parameters), new Cartesian3());
+      const worldDelta = Matrix4.multiplyByPointAsVector(modelToWorld, displacement, new Cartesian3());
+      return Matrix4.multiplyByPointAsVector(worldToEnu, worldDelta, new Cartesian3());
+    }
+    let extension = extensionInEnu(state.parameters);
+    near(Cartesian3.magnitude(extension), 1);
+    if (elevation === 90) {
+      near(Math.hypot(extension.x, extension.y), 0);
+      // A vertical centreline has no horizontal extent. Retain the bearing of
+      // the same upper carriage as it approaches vertical from below.
+      extension = extensionInEnu({ ...state.parameters, boom_elevation_deg: 89.99 });
+    }
+    const alongBoom = Cartesian3.normalize(new Cartesian3(extension.x, extension.y, 0), new Cartesian3());
+    const direction = defaultRailSafetyFallDirection(asset, state);
+    const pose = computeRailSafetyFallDemoPose(prepared, direction, 1);
+    const [a, b] = pose.pivot.map(p => Matrix4.multiplyByPoint(worldToEnu, p, new Cartesian3()));
+    const supportLine = Cartesian3.normalize(Cartesian3.subtract(b, a, new Cartesian3()), new Cartesian3());
+    near(Cartesian3.dot(supportLine, alongBoom), 0);
+    const contact = Math.max(...prepared.supportPolygon.map(p => p.x * alongBoom.x + p.y * alongBoom.y));
+    near(Cartesian3.dot(a, alongBoom), contact);
+    const originalHead = Matrix4.multiplyByPoint(modelToWorld, head(state.parameters), new Cartesian3());
+    const fallenHead = moveAttached(prepared, pose, originalHead);
+    const travel = Matrix4.multiplyByPointAsVector(worldToEnu, Cartesian3.subtract(fallenHead, originalHead, new Cartesian3()), new Cartesian3());
+    assert.ok(Cartesian3.dot(travel, alongBoom) > 0, 'the head moves to the boom side of the support');
+    near(Cartesian3.dot(travel, supportLine), 0);
+  }
+});
+
+test('pile and excavator retain their clockwise quarter-turn default from the station heading', async () => {
+  for (const id of ['pile', 'excavator'] as const) {
+    const asset = await model(id);
+    for (const [heading, expected] of [[0, 90], [37, 127], [270, 0], [359, 89]]) {
+      near(defaultRailSafetyFallDirection(asset, metadata(asset, heading)), expected);
+    }
+  }
+});
 
 test('angle zero exactly preserves MachineryScene.place position/orientation and GLB axis convention', () => {
   const asset = box();

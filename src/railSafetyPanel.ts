@@ -1163,7 +1163,7 @@ export class RailSafetyPanel {
       const input = element("input"); input.type = "range"; input.min = "0"; input.max = String(max); input.step = String(step); input.dataset.fall = property; input.setAttribute("aria-label", title); wrapper.append(caption, input); controls.append(wrapper);
     }
     host.append(controls);
-    host.append(element("p", "rs-help", "吊机默认朝吊臂水平朝向顺时针转90°的方向倾覆，可用倾覆方向滑块调整。"));
+    host.append(element("p", "rs-help", "吊机默认朝吊臂在地面的投影方向倾覆，倾覆支承线与该投影方向垂直（90°）；仍可用倾覆方向滑块调整。"));
     const exports = element("div", "rs-demo-export");
     const viewLabel = element("label", "rs-label"), view = element("select"); view.dataset.role = "fall-export-view"; view.setAttribute("aria-label", "动画导出视角");
     for (const [value, label] of [["current", "当前视角（可先手动调整）"], ["side", "倾覆侧视"], ["oblique", "斜俯视"], ["top", "顶视"]]) view.add(new Option(label, value));

@@ -90,8 +90,8 @@ try {
   page.on('pageerror', e => report.pageErrors.push({ check: activeCheck?.id, message: e.message }));
   page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push({ check: activeCheck?.id, message: m.text().slice(0, 400), location:m.location() }); });
   await context.route('**/__basemap/**', route => route.fulfill({contentType:'image/png', body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==','base64')}));
-  await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.waitForFunction(() => window.__managementWorkspace?.ui.getSnapshot()?.projectId, undefined, { timeout: 60000 });
+  await page.goto(origin + '/', { waitUntil: 'commit', timeout: 60000 });
+  await page.waitForFunction(() => window.__managementWorkspace?.ui.getSnapshot()?.projectId, undefined, { timeout: 180000 });
   report.browser = browser.version();
   report.renderer = await page.evaluate(() => {
     const gl = window.__managementWorkspace.viewer.canvas.getContext('webgl2');
@@ -230,37 +230,67 @@ try {
       } finally { player.src = ''; URL.revokeObjectURL(url); }
     });
     assert(decoded.samples.every(s => s.visible > 500 && s.colors > 8), JSON.stringify(decoded));
-    await action('telemetry-disable').click(); await save(); await settled(craneId);
+    await action('telemetry-disable').click();
+    await fill(coord('heading'), 27); await save(); await settled(craneId);
     return { file: result.path, bytes: result.bytes.length, container: 'WebM', sensorChangedDuringCapture: true, decoded };
   });
   await check('fall-video-viewpoint-and-replay-project', async () => {
     await openTab('rail-safety'); const rail = page.locator('.rail-safety-panel'); await rail.waitFor({ state: 'visible' });
     await rail.locator('[data-action="tab-machine"]').click(); await rail.locator('[data-role="selection"]').selectOption(craneId);
     await rail.locator('[data-action="section-analysis"]').click(); await rail.locator('[data-action="fall-start"]').click();
-    await page.waitForFunction(() => { const d = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo; return d.active && !d.loading && d.modelCreated; }, undefined, { timeout: 60000 });
-    const direction = await page.evaluate(async () => {
-      const workspace = window.__managementWorkspace;
-      const input = workspace.railSafety.scene.fallDemo.getInput();
-      const manifest = await fetch('/machinery/' + input.state.assetId + '/manifest.json').then(response => response.json());
-      const axis = manifest.config.boom.axis;
-      const boom = input.state.placement.heading + input.state.parameters.boom_rotation_deg + Math.atan2(axis[2], axis[0]) * 180 / Math.PI;
-      return { expected: ((boom + 90) % 360 + 360) % 360, actual: workspace.railSafety.scene.getSnapshot().fallDemo.direction };
+    await page.waitForFunction(() => { const d = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo; return d.active && !d.loading && d.modelCreated && Number.isFinite(d.actualDirection); }, undefined, { timeout: 60000 });
+    const observed = await page.evaluate(async () => {
+      const { railSafety, viewer } = window.__managementWorkspace;
+      const input = railSafety.scene.getFallDemoInput();
+      const response = await fetch('/machinery/' + input.state.assetId + '/manifest.json');
+      if (!response.ok) throw new Error('Could not read the posed crane manifest');
+      const manifest = await response.json();
+      const pivotId = 'rail-safety:fall-demo:' + input.resourceId + ':pivot';
+      const pivot = Array.from({ length: viewer.dataSources.length }, (_, i) => viewer.dataSources.get(i).entities.getById(pivotId)).find(Boolean);
+      return { placement: input.state.placement, rotation: input.state.parameters.boom_rotation_deg,
+        axis: manifest.config.boom.axis, actual: railSafety.scene.getSnapshot().fallDemo.direction,
+        endpoints: pivot.polyline.positions.getValue(viewer.clock.currentTime).map(({ x, y, z }) => [x, y, z]) };
     });
-    assert(Math.abs(direction.actual - direction.expected) < 1e-7, JSON.stringify(direction));
+    const { placement, axis, rotation, actual } = observed, rad = Math.PI / 180;
+    const bearing = (Math.atan2(axis[2], axis[0]) / rad + rotation + placement.heading + 720) % 360;
+    assert.equal(placement.heading, 27);
+    assert.equal(observed.endpoints.length, 2);
+    // Measure the rendered line in the station's east/north plane, independently
+    // of the application's support polygon, axis solver and direction helper.
+    const station = Cartesian3.fromDegrees(placement.longitude, placement.latitude, placement.height);
+    const worldToLocal = Matrix4.inverseTransformation(Transforms.eastNorthUpToFixedFrame(station), new Matrix4());
+    const [a, b] = observed.endpoints.map(p => Matrix4.multiplyByPoint(worldToLocal, Cartesian3.fromArray(p), new Cartesian3()));
+    const east = Math.sin(bearing * rad), north = Math.cos(bearing * rad);
+    const dx = b.x - a.x, dy = b.y - a.y, supportLength = Math.hypot(dx, dy);
+    assert(supportLength > 0.1, 'The rendered support line must span two distinct points');
+    const supportAngle = Math.acos(Math.min(1, Math.abs((dx * east + dy * north) / supportLength))) / rad;
+    const endpointOffsets = [a, b].map(p => p.x * east + p.y * north);
+    const direction = { boomBearing: bearing, actual, supportAngle, supportLength, endpointOffsets };
+    assert(Math.abs(((actual - bearing + 540) % 360) - 180) < 1e-7, JSON.stringify(direction));
+    assert(Math.abs(supportAngle - 90) < 1e-6, JSON.stringify(direction));
+    assert(endpointOffsets.every(offset => offset > 0), 'Both ends must be on the boom-facing side of the station: ' + JSON.stringify(direction));
     const select = rail.locator('[data-role="fall-export-view"]'); const choices = await select.locator('option').evaluateAll(options => options.map(o => ({ value: o.value, text: o.textContent })));
     const oblique = choices.find(o => /斜/.test(o.text)); assert(oblique); await select.selectOption(oblique.value);
     await rail.locator('[data-action="fall-export-video"]').click();
     await rail.locator('[data-action="fall-download-video"]').waitFor({ state: 'visible', timeout: 90000 });
     const video = await download(() => rail.locator('[data-action="fall-download-video"]').click()); assert.equal(video.bytes.subarray(0,4).toString('hex'), '1a45dfa3');
     const project = await download(() => rail.locator('[data-action="fall-download-project"]').click()); const data = JSON.parse(project.bytes.toString('utf8'));
+    assert.equal(data.animation.directionDegrees, actual);
     assert.equal(data.kind, 'cesium-machinery-fall-project'); assert.equal(data.resourceId, craneId); assert(data.scene.resources.some(r => r.kind === '3D Tiles'));
     assert.equal(data.scene.mode, 'references-only'); assert(!/token|https?:\/\//i.test(JSON.stringify(data.scene.resources)));
     const before = await saved(craneId); await rail.locator('[data-action="fall-stop"]').click();
     await rail.locator('[data-role="fall-import-file"]').setInputFiles(project.path);
     await page.waitForFunction(() => { const p = window.__managementWorkspace.railSafety; return p.scene.getSnapshot().fallDemo.playing; }, undefined, { timeout: 60000 });
     assert.deepEqual(await saved(craneId), before, 'Replay must not overwrite equipment ledger');
+    // Older exports already specify their direction, including the former perpendicular default.
+    await rail.locator('[data-action="fall-stop"]').click();
+    const previousDirection = (actual + 90) % 360;
+    const previousProject = { ...data, animation: { ...data.animation, directionDegrees: previousDirection } };
+    await rail.locator('[data-role="fall-import-file"]').setInputFiles({ name: 'previous-direction.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(previousProject)) });
+    await page.waitForFunction(expected => { const demo = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo; return demo.playing && demo.direction === expected; }, previousDirection, { timeout: 60000 });
+    assert.deepEqual(await saved(craneId), before, 'Replaying the prior direction must preserve the machine');
     await rail.locator('[data-action="fall-stop"]').click(); await capture('04-fall-export-and-project-replay');
-    return { video: video.path, project: project.path, choices, direction, sceneReferences: data.scene.resources.length, ledgerUnchanged: true };
+    return { video: video.path, project: project.path, choices, direction, priorExportDirection: previousDirection, sceneReferences: data.scene.resources.length, ledgerUnchanged: true };
   });
   assert.deepEqual(report.pageErrors, []); assert.deepEqual(report.consoleErrors, []); report.result = 'passed';
 } catch (error) {

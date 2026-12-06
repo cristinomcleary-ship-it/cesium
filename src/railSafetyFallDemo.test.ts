@@ -104,10 +104,10 @@ test('a pending Cesium datasource add is removed after cancellation and replaced
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test('new crane demonstrations default perpendicular to the posed boom and retain manual directions', async () => {
+test('new crane demonstrations default toward the projected boom and retain manual directions', async () => {
   const f = fixture(), demo = new RailSafetyFallDemo(f.viewer, { loadAsset: async () => asset });
   try {
-    for (const [heading, slew, expected] of [[0, 0, 270], [25, 90, 25], [350, 180, 80]]) {
+    for (const [heading, slew, expected] of [[0, 0, 180], [25, 90, 295], [350, 180, 350]]) {
       const model = state();
       model.placement.heading = heading;
       model.parameters.boom_rotation_deg = canonicalBoomToSource(asset, slew);
