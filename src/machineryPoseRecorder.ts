@@ -264,6 +264,9 @@ export class MachineryPoseRecorder {
   onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private notify() { this.listeners.forEach(listener => listener()); }
   snapshot(): MachineryPoseArchive { return archive(clone(this.entries)); }
+  entriesFor(projectId: string, resourceId: string): MachineryPoseEntry[] {
+    return clone(this.entries.filter(entry => entry.projectId === projectId && entry.resourceId === resourceId));
+  }
   countMatching(filter: MachineryPoseHistoryFilter = {}): number {
     if (!filter.resourceId && !filter.from && !filter.to) return this.entries.length;
     const key = JSON.stringify([filter.resourceId ?? '', filter.from ?? '', filter.to ?? '']);

@@ -3600,7 +3600,7 @@ function setWorkbenchDock(mode: 'display' | 'editor'): void {
 function publishScenePresentation(): void {
   const snapshot = managementWorkspace?.ui.getSnapshot();
   const projectName = snapshot?.projects.find(project => project.id === snapshot.projectId)?.name ?? '当前工程';
-  scenePresentation?.setSnapshot({ projectName, items: scenePresentationItems, view: presentationView,
+  scenePresentation?.setSnapshot({ contextKey: getSceneLibraryContextKey(), projectName, items: scenePresentationItems, view: presentationView,
     overrides: presentationOverrides(presentationView, sceneDisplayOverrides, scenePresentationItems),
     ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
 }

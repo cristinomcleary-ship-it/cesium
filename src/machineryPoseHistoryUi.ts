@@ -5,6 +5,7 @@ export type MachineryPoseHistoryUiOptions = {
   host: HTMLElement; recorder: MachineryPoseRecorder; getSnapshot: () => MachineryPoseSnapshot | undefined;
   canRecord?: () => boolean;
   getSelectedResourceId?: () => string;
+  onReplay?: (mode: 'track' | 'pose') => void;
 };
 /** Selected-resource controls; the recorder itself keeps its original capture target. */
 export class MachineryPoseHistoryUi {
@@ -14,12 +15,14 @@ export class MachineryPoseHistoryUi {
   private getSnapshot: () => MachineryPoseSnapshot | undefined;
   private canRecord: () => boolean;
   private readonly getSelectedResourceId?: () => string;
+  private readonly onReplay?: MachineryPoseHistoryUiOptions['onReplay'];
   private unsubscribe: () => void;
   private clearPending = false;
   private notice = '';
   constructor(options: MachineryPoseHistoryUiOptions) {
     this.recorder = options.recorder; this.getSnapshot = options.getSnapshot; this.canRecord = options.canRecord ?? (() => true);
     this.getSelectedResourceId = options.getSelectedResourceId;
+    this.onReplay = options.onReplay;
     this.root.className = 'mp-pose-history'; this.root.dataset.role = 'pose-history';
     this.root.open = true;
     this.root.innerHTML = `<summary>机械姿态变化过程表 <span data-role="pose-history-badge">已停止</span></summary>
@@ -30,6 +33,7 @@ export class MachineryPoseHistoryUi {
       <p data-role="pose-history-status" class="mp-status" role="status" aria-live="polite"></p>
       <p data-role="pose-history-count" class="mp-help"></p>
       <ol data-role="pose-history-recent" class="mp-pose-history-recent"></ol>
+      <div class="mp-actions"><button type="button" data-pose-action="track">二维轨迹回放</button><button type="button" data-pose-action="pose">机械姿态回放</button></div>
       <fieldset class="mp-pose-export"><legend>导出姿态变化过程表</legend>
         <label class="mp-label">机械范围<select data-role="pose-export-scope"><option value="current">当前机械</option><option value="all">当前项目全部已记录机械</option></select></label>
         <div class="mp-pose-range"><label class="mp-label">开始时间（北京时间）<input type="datetime-local" step="1" data-role="pose-export-from"></label><label class="mp-label">结束时间（北京时间）<input type="datetime-local" step="1" data-role="pose-export-to"></label></div>
@@ -84,6 +88,7 @@ export class MachineryPoseHistoryUi {
       button.disabled = false;
       if (action === 'start') button.disabled = recorder.isRecording || !input || !this.canRecord();
       if (action === 'stop') button.disabled = !recorder.isRecording;
+      if (action === 'track' || action === 'pose') button.disabled = !this.onReplay || !this.getSelectedResourceId?.() || !this.canRecord();
       if (action === 'json' || action === 'csv') button.disabled = recorder.count === 0;
       if (action === 'process-csv') button.disabled = matching === 0;
       if (action === 'clear') button.disabled = recorder.count === 0 && !recorder.hasStorageFailure;
@@ -117,6 +122,7 @@ export class MachineryPoseHistoryUi {
         const input = this.getSnapshot(); if (!input) throw new Error('请先设置有效机械姿态和位置');
         this.recorder.start(input);
       } else if (action === 'stop') this.recorder.stop();
+      else if (action === 'track' || action === 'pose') this.onReplay?.(action);
       else if (action === 'clear') this.clearPending = true;
       else if (action === 'cancel-clear') this.clearPending = false;
       else if (action === 'confirm-clear') { this.recorder.clear(); this.clearPending = false; }

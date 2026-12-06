@@ -109,19 +109,25 @@ test('replacement preserves visibility and destroys the prior owned primitive on
   } finally { h.scene.destroy(); h.primitives.destroy(); }
 });
 
-test('pipeline presentation reveals saved-hidden pipes through the globe, including late nodes, then restores both user settings', async () => {
+test('pipeline presentation shows depth-tested pipes, including late nodes, then restores workbench visibility and explicit x-ray', async () => {
   const h = harness(), a = await preparePipelineNode(plan('a'), 'a'), b = await preparePipelineNode(plan('b'), 'b');
   try {
-    h.scene.setXray(false); h.scene.put(a); h.scene.setVisible('a', false);
+    const depthTested = (n: PipelineSceneNode) => {
+      const state = n.primitive.appearance!.renderState as {depthTest:{enabled:boolean};depthMask:boolean};
+      return state.depthTest.enabled && state.depthMask && !n.primitive.appearance!.translucent;
+    };
+    h.scene.put(a); assert.equal(depthTested(a), true);
+    h.scene.setXray(true); assert.equal(depthTested(a), false);
+    h.scene.setVisible('a', false);
     h.scene.setPresentationVisible(true);
-    assert.equal(a.primitive.show, true); assert.equal(a.primitive.appearance!.translucent, true);
-    h.scene.put(b); assert.equal(b.primitive.appearance!.translucent, true);
+    assert.equal(a.primitive.show, true); assert.equal(depthTested(a), true);
+    h.scene.put(b); assert.equal(depthTested(b), true);
     const release = h.scene.suspend(); assert.deepEqual(h.scene.getPresentationBounds(), []);
     release(); assert.deepEqual(h.scene.getPresentationBounds(), [a.bounds, b.bounds]);
     h.scene.setPresentationVisible(false); assert.equal(b.primitive.show, false);
     h.scene.setPresentationVisible(undefined);
     assert.equal(a.primitive.show, false); assert.equal(b.primitive.show, true);
-    assert.equal(b.primitive.appearance!.translucent, false); assert.equal(h.unrelated.show, true);
+    assert.equal(b.primitive.appearance!.translucent, true); assert.equal(h.unrelated.show, true);
   } finally { h.scene.destroy(); h.primitives.destroy(); }
 });
 

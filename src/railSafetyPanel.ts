@@ -12,6 +12,10 @@ import { normalizeRailSafetyDisplay, readRailSafetyDisplay, writeRailSafetyDispl
 import { RailSafetyPositioningStore, validateRailSafetyPositionSample } from "./railSafetyPositioning";
 import { RailSafetyPositioningClient, type RailSafetyPositioningClientStatus } from "./railSafetyPositioningClient";
 import type { RailSafetyPositioningSnapshot } from "./railSafetyPositioningTransport";
+import { GuardPositionHistory, GUARD_REPLAY_LIMIT, type GuardHistoryScope } from './guardPositionHistory';
+import { guardReplayFrames } from './fieldReplayData';
+import { FieldReplayDialog } from './fieldReplayDialog';
+import { RAIL_SAFETY_DEFAULT_STALE_SECONDS } from './railSafetyTypes';
 import { validateRailSafetyDefinition, validateRailSafetyWorkArea } from "./railSafetyValidation";
 import { buildRailSafetyTaskView, exportRailSafetyTaskCsv } from "./railSafetyTaskView";
 import { renderRailSafetyOperations, type RailSafetyIssueFilter } from "./railSafetyOperationsView";
@@ -93,6 +97,12 @@ export class RailSafetyPanel {
   private generation = 0;
   private results: RailSafetyMachineResult[] = [];
   private readonly positioning = new RailSafetyPositioningStore();
+  private readonly guardHistory = new GuardPositionHistory();
+  private guardReplay?: FieldReplayDialog;
+  private replayGuard?: GuardHistoryScope;
+  private guardHistoryError = '';
+  private guardHistoryAccessDenied = false;
+  private readonly ambiguousGuardDevices = new Set<string>();
   private readonly positioningClient: RailSafetyPositioningClient;
   private positioningConnection: RailSafetyPositioningClientStatus = { state: "idle", message: "保存人员工作区及设备绑定后读取定位状态" };
   private positioningSnapshot?: RailSafetyPositioningSnapshot;
@@ -222,6 +232,7 @@ export class RailSafetyPanel {
         if (this.destroyed) return;
         this.positioningConnection = status;
         if (status.httpStatus === 401 || status.httpStatus === 403) {
+          this.guardHistoryAccessDenied = true; this.guardReplay?.close();
           for (const deviceId of this.networkPositionDevices) this.positioning.removeSample(this.context.projectId, deviceId, "measured");
           this.networkPositionDevices.clear(); this.positioningSnapshot = undefined; this.refreshPositioning();
         }
@@ -376,7 +387,10 @@ export class RailSafetyPanel {
     const sample = validateRailSafetyPositionSample(input);
     if (sample.projectId !== this.context.projectId) throw new Error("定位样本不属于当前项目");
     if (!this.records().some(record => record.definition.kind === "guard" && record.definition.workArea?.deviceId === sample.deviceId)) throw new Error("当前项目没有已保存的对应设备绑定");
-    const accepted = this.positioning.ingest(sample); this.refreshPositioning(); return accepted;
+    const accepted = this.positioning.ingest(sample);
+    const guardId = this.positionBindings.get(sample.deviceId);
+    if (guardId) this.rememberGuardSample(guardId, accepted);
+    this.refreshPositioning(); return accepted;
   }
   private get editable() { return !this.destroyed && this.opened && this.context.canView && this.context.canEdit && this.context.active; }
   private find<T extends HTMLElement = HTMLElement>(selector: string): T { return this.root.querySelector<T>(selector)!; }
@@ -400,6 +414,7 @@ export class RailSafetyPanel {
       this.renderDisplay();
     }
     if (reset) {
+      this.guardReplay?.close(); this.guardHistoryError = ''; this.guardHistoryAccessDenied = false;
       this.cancelFallExport("项目或权限已变化，已取消动画导出");
       this.clearCompletedFallExport();
       this.positioning.clear(); this.positionStates = []; this.scene.setGuardPositionStates([]); this.scene.stopFallDemo();
@@ -410,12 +425,19 @@ export class RailSafetyPanel {
       if (this.opened) this.options.onOpenChange?.(false);
       this.opened = false;
     }
-    const bindings = new Map(this.records().filter(record => record.status === "active" && record.definition.kind === "guard" && record.definition.workArea?.deviceId)
-      .map(record => [record.definition.kind === "guard" ? record.definition.workArea!.deviceId! : "", record.id]));
+    const bindings = new Map<string, string>();
+    this.ambiguousGuardDevices.clear();
+    for (const record of this.records()) {
+      const deviceId = record.definition.kind === 'guard' ? record.definition.workArea?.deviceId : undefined;
+      if (!deviceId || record.status !== 'active') continue;
+      if (bindings.has(deviceId)) this.ambiguousGuardDevices.add(deviceId);
+      bindings.set(deviceId, record.id);
+    }
     for (const [deviceId, guardId] of this.positionBindings) if (bindings.get(deviceId) !== guardId) {
       this.positioning.removeSample(context.projectId, deviceId); this.networkPositionDevices.delete(deviceId);
     }
     this.positionBindings = bindings;
+    if (this.replayGuard && (this.replayGuard.guardId !== bindings.get(this.replayGuard.deviceId) || this.ambiguousGuardDevices.has(this.replayGuard.deviceId))) this.guardReplay?.close();
     this.positioningClient.setContext({ projectId: context.projectId, actorId: context.actorId ?? "", enabled: context.active && context.canView && !!context.actorId && bindings.size > 0 });
     this.scene.setContext({ projectId: context.projectId, sessionKey: context.actorId, records: this.records(), resources: this.resources(), canView: context.canView, active: context.active });
     this.refreshPositioning(true);
@@ -450,13 +472,14 @@ export class RailSafetyPanel {
   private closeNow() { this.cancelFallExport("已关闭演示，动画导出已取消"); this.scene.stopFallDemo(); this.clearDraft(); this.opened = false; this.root.hidden = true; this.controls(); this.options.onOpenChange?.(false); }
   dispose() {
     if (this.destroyed) return;
+    this.guardReplay?.close(); this.guardHistory.close();
     this.cancelFallExport("动画导出已取消"); this.clearCompletedFallExport(); this.fallRecorder.destroy();
     ++this.generation; this.scene.cancelPicking(); this.destroyed = true; clearInterval(this.positioningTimer); this.positioningClient.dispose(); this.positioning.clear(); this.events.abort(); this.documents.dispose(); this.scene.dispose(); this.root.remove(); this.setPicking(false);
     this.opened = false; this.options.onOpenChange?.(false);
   }
   private setPicking(value: boolean) { if (this.picking !== value) { this.picking = value; this.options.onPickingChange?.(value); } if (!value) this.pickingPurpose = undefined; this.find('[data-role="picking"]').hidden = !value; this.controls(); }
   private message(text: string, error = false) { const node = this.find('[data-role="status"]'); node.textContent = text; node.classList.toggle("is-error", error); }
-  private clearDraft() { ++this.generation; this.scene.cancelPicking(); this.scene.setDraft(undefined); this.draft = undefined; this.dirty = false; this.concurrentRevision = false; this.pendingAction = undefined; this.find('[data-role="confirm"]').hidden = true; }
+  private clearDraft() { this.guardReplay?.close(); ++this.generation; this.scene.cancelPicking(); this.scene.setDraft(undefined); this.draft = undefined; this.dirty = false; this.concurrentRevision = false; this.pendingAction = undefined; this.find('[data-role="confirm"]').hidden = true; }
   private requestDiscard(action: () => void, message: string): boolean {
     if (this.isBusy) return false;
     if (!this.dirty && !this.picking) { action(); return true; }
@@ -928,14 +951,14 @@ export class RailSafetyPanel {
   }
   private receivePositionSnapshot(snapshot: RailSafetyPositioningSnapshot) {
     if (this.destroyed || !this.context.active || !this.context.canView || snapshot.projectId !== this.context.projectId) return;
-    this.positioningSnapshot = snapshot; this.positioningSampleError = "";
+    this.positioningSnapshot = snapshot; this.positioningSampleError = ""; this.guardHistoryAccessDenied = false;
     const retained = new Set<string>();
     for (const device of snapshot.devices) {
       if (this.positionBindings.get(device.deviceId) !== device.guardId || !device.configured || !device.sample) continue;
       retained.add(device.deviceId);
       const previous = this.positioning.getSample(snapshot.projectId, device.deviceId);
       if (previous?.source === "measured" && Date.parse(previous.timestamp) >= Date.parse(device.sample.timestamp)) continue;
-      try { this.positioning.ingest(device.sample); }
+      try { this.rememberGuardSample(device.guardId, this.positioning.ingest(device.sample)); }
       catch (error) { this.positioningSampleError = `设备 ${device.deviceId} 样本未接收：${errorText(error)}`; }
     }
     for (const deviceId of this.networkPositionDevices) if (!retained.has(deviceId)) this.positioning.removeSample(snapshot.projectId, deviceId, "measured");
@@ -953,7 +976,36 @@ export class RailSafetyPanel {
       ? device.sample ? "定位接口已连接 · 已收到定位样本" : "定位接口已连接 · 等待设备首次上报"
       : "该设备尚未配置服务端接入凭据";
     status.dataset.state = this.positioningSampleError ? "error" : this.positioningConnection.state;
-    status.textContent = this.positioningSampleError || message;
+    status.textContent = [this.positioningSampleError || message, this.guardHistoryError].filter(Boolean).join('。');
+  }
+  private rememberGuardSample(guardId: string, sample: RailSafetyPositionSample) {
+    const { actorId, projectId } = this.context;
+    if (!actorId || this.guardHistoryAccessDenied || this.ambiguousGuardDevices.has(sample.deviceId)
+      || sample.source !== 'measured' || this.positionBindings.get(sample.deviceId) !== guardId) return;
+    void this.guardHistory.append({ actorId, projectId, guardId, deviceId: sample.deviceId }, sample).catch(() => {
+      if (this.destroyed || this.context.actorId !== actorId || this.context.projectId !== projectId) return;
+      this.guardHistoryError = '部分定位样本未能保存到浏览器，回放可能缺少这些位置';
+      this.updatePositioningConnection();
+    });
+  }
+  private openGuardReplay() {
+    const guard = this.existing(), { actorId, projectId } = this.context;
+    if (!actorId || !this.context.active || !this.context.canView || !this.opened || guard?.definition.kind !== 'guard') return;
+    const deviceId = guard.definition.workArea?.deviceId;
+    if (deviceId && this.ambiguousGuardDevices.has(deviceId)) { this.message('定位设备重复绑定，无法确定轨迹归属。', true); return; }
+    if (!deviceId || this.positionBindings.get(deviceId) !== guard.id) { this.message('请先保存人员工作区域与定位设备绑定。'); return; }
+    if (this.guardHistoryAccessDenied) { this.message('当前账号没有定位读取权限。', true); return; }
+    const scope = { actorId, projectId, guardId: guard.id, deviceId };
+    const stale = guard.definition.workArea?.staleAfterSeconds ?? RAIL_SAFETY_DEFAULT_STALE_SECONDS;
+    this.guardReplay?.close(); this.replayGuard = scope;
+    this.guardReplay = new FieldReplayDialog({ viewer: this.options.viewer, mode: 'track', title: guard.name + ' · 二维轨迹回放',
+      onClose: () => { this.guardReplay = undefined; this.replayGuard = undefined; },
+      empty: '所选时段没有本账号在此浏览器收到的实测定位。历史从接收绑定设备的定位样本时开始。',
+      load: async (from, to) => {
+        const { samples, truncated } = await this.guardHistory.read(scope, from, to);
+        return { frames: guardReplayFrames(samples, stale), note: [`设备 ${deviceId} · 仅回放本浏览器收到的实测点，定位中断处分段。`,
+          truncated ? `显示最近 ${GUARD_REPLAY_LIMIT} 条，可筛选更早时段。` : '', this.guardHistoryError].filter(Boolean).join(' ') };
+      } });
   }
   private fallProjectSnapshot(): RailSafetyFallExportProject {
     const input = this.scene.getFallDemoInput();
@@ -1111,6 +1163,7 @@ export class RailSafetyPanel {
       const input = element("input"); input.type = "range"; input.min = "0"; input.max = String(max); input.step = String(step); input.dataset.fall = property; input.setAttribute("aria-label", title); wrapper.append(caption, input); controls.append(wrapper);
     }
     host.append(controls);
+    host.append(element("p", "rs-help", "吊机默认朝吊臂水平朝向顺时针转90°的方向倾覆，可用倾覆方向滑块调整。"));
     const exports = element("div", "rs-demo-export");
     const viewLabel = element("label", "rs-label"), view = element("select"); view.dataset.role = "fall-export-view"; view.setAttribute("aria-label", "动画导出视角");
     for (const [value, label] of [["current", "当前视角（可先手动调整）"], ["side", "倾覆侧视"], ["oblique", "斜俯视"], ["top", "顶视"]]) view.add(new Option(label, value));
@@ -1179,6 +1232,7 @@ export class RailSafetyPanel {
       host.append(element("p", "rs-help", `设备 ${sample.deviceId} · ${new Date(sample.timestamp).toLocaleTimeString("zh-CN", { hour12: false })} · 水平精度 ±${sample.accuracyMeters.toFixed(1)} m`));
     }
     const actions = element("div", "rs-actions"); const simulate = this.actionButton("simulate-position", "点选模拟定位"); simulate.dataset.simulation = "true"; actions.append(simulate); host.append(actions);
+    actions.append(this.actionButton('guard-track-replay', '人员二维轨迹回放'));
     if (result?.source === "simulated") actions.append(this.actionButton("clear-simulation", "清除模拟样本"));
     const configured = saved?.definition.kind === "guard" && !!saved.definition.workArea?.deviceId && saved.definition.workArea.polygon.length >= 3;
     if (!configured) host.append(element("p", "rs-warning", "先绘制独立工作区域、填写设备编号并保存，才能进行定位模拟。"));
@@ -1455,6 +1509,7 @@ export class RailSafetyPanel {
       return;
     }
     if (action === "simulate-position") { this.simulatePosition(); return; }
+    if (action === 'guard-track-replay') { this.openGuardReplay(); return; }
     if (action === "clear-simulation") {
       const saved = this.existing();
       if (this.context.canView && this.context.active && saved?.definition.kind === "guard" && saved.definition.workArea?.deviceId) { this.positioning.removeSample(this.context.projectId, saved.definition.workArea.deviceId, "simulated"); this.refreshPositioning(); this.message("模拟样本已清除，等待新的定位数据。"); }

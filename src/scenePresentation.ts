@@ -2,11 +2,13 @@ import type { SceneDisplayItem } from './sceneDisplayPanel';
 import { summarizeScenePresentation } from './scenePresentationData';
 import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentationEffects } from './scenePresentationEffects';
+import { PresentationScreenRecorder } from './presentationScreenRecorder';
 import type { PresentationView } from './scenePresentationViews';
 import './scenePresentation.css';
 
 export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'import' | 'data' | 'scene' | 'construction' | 'safety' | 'inspection' | 'presentation';
 export type ScenePresentationSnapshot = {
+  contextKey?: string;
   projectName: string;
   items: readonly SceneDisplayItem[];
   overrides: Readonly<Record<string, boolean>>;
@@ -51,6 +53,7 @@ export class ScenePresentation {
   private readonly search: HTMLInputElement;
   private readonly basemap: HTMLSelectElement;
   private readonly effects: ScenePresentationEffects;
+  private readonly recording: PresentationScreenRecorder;
   private readonly listeners: (() => void)[] = [];
 
   constructor(container: HTMLElement, private readonly options: Options) {
@@ -60,7 +63,7 @@ export class ScenePresentation {
     this.root.setAttribute('aria-label', '工程数字孪生展示大屏');
     this.root.innerHTML = `
       <header class="sp-header">
-        <div class="sp-header-side sp-header-left"><span class="sp-brand">${workbenchIcon('cube')}<span>CESIUM<small>工程数字孪生</small></span></span><button type="button" data-sp-action="data">数据资源</button><button type="button" data-sp-action="safety">安全管控</button></div>
+        <div class="sp-header-side sp-header-left"><div class="sp-record"></div><span class="sp-brand">${workbenchIcon('cube')}<span>CESIUM<small>工程数字孪生</small></span></span><button type="button" data-sp-action="data">数据资源</button><button type="button" data-sp-action="safety">安全管控</button></div>
         <div class="sp-heading"><small>DIGITAL TWIN · SPATIAL OVERVIEW</small><h1>工程数字孪生展示平台</h1></div>
         <div class="sp-header-side sp-header-right"><time data-sp-clock></time><button type="button" data-sp-action="workbench">${workbenchIcon('settings')}返回工作台</button></div>
       </header>
@@ -97,6 +100,7 @@ export class ScenePresentation {
       </main>
       <footer class="sp-footer"><span data-sp-state role="status">正在读取场景资料…</span><span data-sp-updated>正在读取场景</span></footer>`;
     container.append(this.root);
+    this.recording = new PresentationScreenRecorder(this.node('.sp-record'));
     this.clock = this.node('[data-sp-clock]');
     this.objects = this.node('[data-sp-objects]');
     this.search = this.node<HTMLInputElement>('.sp-search input');
@@ -139,7 +143,10 @@ export class ScenePresentation {
     });
     this.listen(this.search, 'input', () => this.renderObjects());
     this.listen(document, 'keydown', event => {
-      if (this.openState && (event as KeyboardEvent).key === 'Escape') { event.preventDefault(); this.close(); }
+      if (this.openState && (event as KeyboardEvent).key === 'Escape') {
+        event.preventDefault();
+        if (!this.recording.dismiss()) this.close();
+      }
     });
     this.listen(document, 'visibilitychange', () => this.updateClockTimer());
   }
@@ -156,6 +163,7 @@ export class ScenePresentation {
     if (!this.options.beforeOpen()) return false;
     this.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.openState = true;
+    this.recording.setActive(true);
     this.root.hidden = false;
     document.body.classList.add('scene-presentation-open');
     this.render();
@@ -169,6 +177,7 @@ export class ScenePresentation {
   close(restoreFocus = true): void {
     if (!this.openState) return;
     this.openState = false;
+    this.recording.setActive(false);
     this.root.hidden = true;
     document.body.classList.remove('scene-presentation-open');
     this.updateClockTimer();
@@ -179,6 +188,7 @@ export class ScenePresentation {
 
   setSnapshot(snapshot: ScenePresentationSnapshot): void {
     if (this.disposed) return;
+    if (this.snapshot.contextKey !== snapshot.contextKey) this.recording.reset();
     this.snapshot = {...snapshot, items:[...snapshot.items], overrides:{...snapshot.overrides}};
     const signature = JSON.stringify([snapshot.projectName, snapshot.ready, snapshot.error, snapshot.view, snapshot.items.map(item => [item.id, item.name, item.category, item.visible, item.visibilityAvailable, !!item.locate, item.detail]), snapshot.overrides]);
     if (signature === this.signature) return;
@@ -264,6 +274,7 @@ export class ScenePresentation {
   dispose(): void {
     if (this.disposed) return;
     this.close(false); this.disposed = true;
+    this.recording.dispose();
     this.effects.dispose();
     for (const release of this.listeners.splice(0)) release();
     this.root.remove();

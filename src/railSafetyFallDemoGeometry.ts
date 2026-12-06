@@ -3,6 +3,15 @@ import type { LoadedMachineryAsset } from './machinery/types';
 import type { MachineryMetadata } from './machineryTypes';
 import type { FallSupportRectangle, Point2 } from './railSafetyGeometry';
 import { prepareRailSafetyFallProjection, resolveRailSafetyFallAxis, type PreparedRailSafetyFallProjection } from './railSafetyFallProjection';
+import { sourceBoomToCanonical, wrapMachineryAngle } from './machineryTelemetry';
+
+/** Clockwise perpendicular to the crane's horizontal boom bearing, using the stored source axes. */
+export function defaultRailSafetyFallDirection(asset: LoadedMachineryAsset, state: MachineryMetadata): number {
+  const bearing = asset.id === 'crane'
+    ? state.placement.heading + 180 + sourceBoomToCanonical(asset, state.parameters.boom_rotation_deg ?? 0)
+    : state.placement.heading;
+  return wrapMachineryAngle(bearing + 90);
+}
 
 export type PreparedRailSafetyFallDemo = {
   readonly initialPosition: Cartesian3;

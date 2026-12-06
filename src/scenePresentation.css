@@ -108,6 +108,23 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .sp-header::after { right: 0; transform: scaleX(-1); }
 .sp-header-side { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; min-width: 0; padding-bottom: 12px; }
 .sp-header-left { justify-content: flex-start; padding-left: 10px; }
+.sp-record { position: relative; flex: 0 0 auto; }
+.sp-record-toggle { display: inline-flex; align-items: center; gap: 7px; }
+.sp-record-toggle i { width: 10px; height: 10px; border: 2px solid currentColor; border-radius: 50%; color: #9ce2ef; }
+.sp-record[data-phase="recording"] .sp-record-toggle i { background: #ff9b89; border-color: #ff9b89; border-radius: 2px; }
+.sp-header:has(.sp-record-panel:not([hidden])) { z-index: 6; }
+.sp-record-panel { position: absolute; top: calc(100% + 8px); left: 0; z-index: 2; width: min(340px, calc(100vw - 32px)); max-height: calc(100dvh - 86px); overflow: auto; padding: 16px; border: 1px solid #46768c; border-radius: 8px; background: #0c2333; color: #e3f3ff; pointer-events: auto; }
+.sp-record-panel [hidden], .sp-record-panel[hidden] { display: none !important; }
+.sp-record-heading, .sp-record-actions { display: flex; align-items: center; gap: 8px; }
+.sp-record-heading { justify-content: space-between; }
+.sp-record-heading strong { font-size: 16px; }
+.sp-record-panel p { margin: 8px 0; color: #bad4e4; line-height: 1.6; }
+.sp-record-panel video { display: block; width: 100%; max-height: 42dvh; margin: 12px 0; background: #03101f; }
+.sp-record-actions { flex-wrap: wrap; margin-top: 12px; }
+.sp-record-actions small { flex-basis: 100%; color: #a8c6d8; font-size: 12px; }
+.sp-record-actions a { display: inline-flex; align-items: center; min-height: 38px; padding: 6px 12px; color: #09232d; background: #92e0ed; border-radius: 4px; font-weight: 650; text-decoration: none; }
+.sp-record-actions a:hover { background: #b8eef6; }
+.sp-record-actions a:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .sp-header-right { justify-content: flex-end; padding-right: 10px; }
 .sp-header-side button { flex: 0 0 auto; min-height: 38px; padding: 8px 14px; white-space: nowrap; }
 .sp-header-side time { color: #b4d7ea; font: 12px/1.7 Consolas, "Microsoft YaHei", monospace; white-space: nowrap; text-align: right; }
@@ -549,6 +566,25 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
   .sp-header-side button { padding-inline: 8px; }
   .sp-composition { padding-inline: 18px; gap: 20px; }
   .sp-status-rings { gap: 15px; padding-inline: 22px; }
+}
+@media (min-width: 761px) and (max-width: 1170px) {
+  .sp-header-left .sp-brand { display: none; }
+  .sp-header-left { gap: 6px; }
+  .sp-header-left > button, .sp-header-left .sp-record-toggle { padding-inline: 8px; }
+}
+@media (max-width: 760px) {
+  .sp-header { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .sp-header-left { display: flex; grid-column: 1; grid-row: 1; padding: 0; }
+  .sp-header-left .sp-brand, .sp-header-left > button { display: none; }
+  .sp-heading { grid-column: 2; }
+  .sp-header-right { grid-column: 3; }
+  .sp-record-toggle { gap: 5px; }
+  .sp-heading h1 { font-size: clamp(15px, 4.1vw, 23px); letter-spacing: .02em; }
+}
+@media (max-width: 420px) {
+  .sp-record-toggle > span { display: none; }
+  .sp-record-toggle::after { content: attr(data-compact-label); }
+  .sp-heading small { font-size: 8px; letter-spacing: .05em; }
 }
 @media (prefers-reduced-motion: reduce) {
   .scene-presentation *, .scene-presentation *::before, .scene-presentation *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

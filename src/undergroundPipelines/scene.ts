@@ -83,11 +83,11 @@ export class PipelineScene {
   private readonly nodes = new Map<string, PipelineSceneNode>();
   private readonly visible = new Map<string, boolean>();
   private suspensions = 0;
-  private xray = true;
+  private xray = false;
   private presentationVisible?: boolean;
   constructor(private readonly viewer: Viewer) {}
   private isShown(key: string): boolean { return !this.suspensions && (this.presentationVisible ?? this.visible.get(key) ?? true); }
-  private get effectiveXray(): boolean { return this.presentationVisible === true || this.xray; }
+  private get effectiveXray(): boolean { return this.presentationVisible === undefined && this.xray; }
   get vertices(): number { return [...this.nodes.values()].reduce((sum, node) => sum + node.vertices, 0); }
   canFit(plan: PipelinePlan, key: string): boolean { return this.vertices - (this.nodes.get(key)?.vertices ?? 0) + pipelineVertexEstimate(plan.path.length) <= PIPELINE_RENDER_VERTEX_LIMIT; }
   put(node: PipelineSceneNode): void {
@@ -109,7 +109,9 @@ export class PipelineScene {
     if (node) node.primitive.show = this.isShown(key); this.viewer.scene.requestRender();
   }
   setXray(value: boolean): void {
-    if (this.xray === value) return; this.xray = value;
+    if (this.xray === value) return;
+    this.xray = value;
+    if (this.presentationVisible !== undefined) return;
     for (const node of this.nodes.values()) node.primitive.appearance = pipelineAppearance(this.effectiveXray);
     this.viewer.scene.requestRender();
   }

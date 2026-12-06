@@ -37,7 +37,18 @@ async function save() {
   await page.waitForFunction(() => !window.__managementWorkspace.machinery.hasDraft && !window.__managementWorkspace.machinery.busy);
 }
 async function fill(locator, value) { await locator.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' })); await locator.fill(String(value)); }
-async function openEditor() { await page.locator('.tab[data-tab="machinery"]').click(); await panel().waitFor({ state: 'visible' }); await editorReady(craneId); }
+async function openTab(tab) {
+  const nav = page.locator('.function-centers');
+  if (!await nav.isVisible()) await page.locator('.function-centers-toggle').click();
+  const button = page.locator(`.tab[data-tab="${tab}"]`), group = page.locator('details.function-center').filter({has:button});
+  if (await group.count() && await group.getAttribute('open') === null) await group.locator(':scope > summary').click();
+  await button.click();
+}
+async function openEditor() {
+  await openTab('machinery'); await panel().waitFor({ state: 'visible' });
+  if (craneId) await panel().locator('[data-role="resource"]').selectOption(craneId);
+  await editorReady(craneId);
+}
 async function capture(name) { const path = resolve(output, name + '.png'); await page.screenshot({ path, timeout: 30000 }); report.screenshots.push(path); }
 async function post(values) {
   const response = await context.request.post(origin + '/__management/machinery-telemetry', { headers: { 'X-Cesium-Library': '1' }, data: {
@@ -70,41 +81,58 @@ const tileset = { asset: { version: '1.1', gltfUpAxis: 'Y' }, geometricError: 50
 try {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const launchOptions = process.env.BROWSER_LAUNCH_OPTIONS ? (await import(pathToFileURL(resolve(process.env.BROWSER_LAUNCH_OPTIONS)).href)).default : { headless: true, executablePath: process.env.BROWSER_EXECUTABLE || undefined, args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] };
-  server = await createServer({ plugins: [{ name: 'machinery-acceptance-fixture', configureServer(s) { s.middlewares.use('/__machinery_test_tiles/', (req, res, next) => {
+  server = await createServer({ cacheDir:process.env.CESIUM_VITE_CACHE_DIR || '.vite/machinery-live-export', plugins: [{ name: 'machinery-acceptance-fixture', configureServer(s) { s.middlewares.use('/__machinery_test_tiles/', (req, res, next) => {
     if (req.url === '/tileset.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(tileset)); }
     else if (req.url === '/slab.glb') { res.setHeader('Content-Type', 'model/gltf-binary'); res.end(slab); } else next();
-  }); } }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+  }); } }], server: { host: '127.0.0.1', port: 5357, strictPort: true, hmr: false, watch: null } });
   await server.listen(); origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await chromium.launch(launchOptions); context = await browser.newContext({ viewport: { width: 1600, height: 1100 }, acceptDownloads: true, timezoneId: 'Asia/Shanghai' }); page = await context.newPage(); page.setDefaultTimeout(30000);
   page.on('pageerror', e => report.pageErrors.push({ check: activeCheck?.id, message: e.message }));
-  page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push({ check: activeCheck?.id, message: m.text().slice(0, 400) }); });
+  page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push({ check: activeCheck?.id, message: m.text().slice(0, 400), location:m.location() }); });
+  await context.route('**/__basemap/**', route => route.fulfill({contentType:'image/png', body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==','base64')}));
   await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.__managementWorkspace?.ui.getSnapshot()?.projectId, undefined, { timeout: 60000 });
+  report.browser = browser.version();
+  report.renderer = await page.evaluate(() => {
+    const gl = window.__managementWorkspace.viewer.canvas.getContext('webgl2');
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unavailable';
+  });
   await page.locator('#basemap').selectOption('none');
   await check('load-real-3d-tiles-surface', async () => {
-    await page.locator('.tab[data-tab="tiles"]').click(); await fill(page.locator('#tilesUrl'), origin + '/__machinery_test_tiles/tileset.json'); await page.locator('#loadTiles').click();
+    await openTab('tiles'); await page.locator('[aria-controls="operation-tiles-network"]').click();
+    await fill(page.locator('#tilesUrl'), origin + '/__machinery_test_tiles/tileset.json'); await page.locator('#loadTiles').click();
     await page.waitForFunction(() => !document.querySelector('#loadTiles').disabled, undefined, { timeout: 60000 });
-    await page.evaluate(async () => { const { Cartesian3 } = await import('/node_modules/.vite/deps/cesium.js'); const v = window.__managementWorkspace.viewer; v.camera.setView({ destination: Cartesian3.fromDegrees(116.391,39.907,500), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } }); v.scene.requestRender(); });
+    await page.evaluate(async () => { const { Cartesian3 } = await import('/tools/fixtures/pipeline-cesium.ts'); const v = window.__managementWorkspace.viewer; v.camera.setView({ destination: Cartesian3.fromDegrees(116.391,39.907,500), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } }); v.scene.requestRender(); });
     await page.waitForFunction(() => { const v = window.__managementWorkspace.viewer; for (let i = 0; i < v.scene.primitives.length; i++) { const p = v.scene.primitives.get(i); if (p?.root?.content && p.tilesLoaded) return true; } return false; }, undefined, { timeout: 90000 });
     return { type: 'generated 3D Tiles 1.1 surface', topEllipsoidHeight: 58 };
   });
   await check('new-resource-shown-before-placement', async () => {
-    await page.locator('.tab[data-tab="machinery"]').click(); const name = '机械联动导出验收-' + Date.now(); await fill(panel().locator('[data-role="create-name"]'), name); await action('create').click();
-    await page.waitForFunction(name => window.__managementWorkspace.ui.getSnapshot().collections.resources.some(r => r.name === name) && !window.__managementWorkspace.machinery.busy, name);
-    craneId = (await snapshot()).collections.resources.find(r => r.name === name).id; await editorReady(craneId);
+    // The current mechanical-placement form saves the model and identity atomically. An existing
+    // equipment ledger record exercises the supported pre-placement directory and editor path.
+    craneId = 'live-export-' + crypto.randomUUID();
+    const created = await context.request.post(origin + '/__management/commands', {headers:{'X-Cesium-Library':'1'},
+      data:{projectId:'safety:project', type:'resource.create', id:craneId, idempotencyKey:crypto.randomUUID(),
+        payload:{name:'机械联动导出验收', equipmentCode:craneId, kind:'equipment',quantity:1,unit:'台'}}});
+    assert.equal(created.status(),200,await created.text());
+    await page.evaluate(()=>window.__managementWorkspace.refreshMachineryContext());
+    await page.waitForFunction(id => window.__managementWorkspace.ui.getSnapshot().collections.resources.some(r => r.id === id), craneId);
     await page.locator('[data-dock="display"]').click(); const row = page.locator(`[data-display-id="machine:${craneId}"]`); await row.waitFor();
     assert.match(await row.innerText(), /尚未布置|待布置/); assert.equal(await row.locator('[data-action="item-visibility"]').isDisabled(), true);
     await capture('01-unplaced-resource-directory'); await openEditor(); return { id: craneId, presentBeforeModelPlacement: true };
   });
   await check('pick-photogrammetry-surface-and-normal-editor-zero', async () => {
     await panel().locator('[data-role="asset"]').selectOption('crane'); await editorReady(craneId); await fill(field('overall_scale'), 4);
-    await page.evaluate(async () => { const { Cartesian3 } = await import('/node_modules/.vite/deps/cesium.js'); const v = window.__managementWorkspace.viewer; v.camera.setView({ destination: Cartesian3.fromDegrees(116.391,39.907,500), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } }); v.scene.requestRender(); });
+    await page.evaluate(async () => { const { Cartesian3 } = await import('/tools/fixtures/pipeline-cesium.ts'); const v = window.__managementWorkspace.viewer; v.camera.setView({ destination: Cartesian3.fromDegrees(116.391,39.907,500), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } }); v.scene.requestRender(); });
+    await page.waitForFunction(() => window.__managementWorkspace.safety.options.getImports().some(item => item.name === 'tileset.json' && item.resource.tilesLoaded));
     await page.waitForTimeout(500); await action('pick').click();
     const box = await page.locator('#cesiumContainer canvas').boundingBox(); await page.mouse.click(box.x + box.width * .44, box.y + box.height * .49);
     await page.waitForFunction(() => !window.__managementWorkspace.machinery.picking);
     const height = Number(await coord('height').inputValue()); assert(Math.abs(height - 58) < .7, `Picked height ${height} must use surface, not ellipsoid`);
     assert.match(await panel().locator('[data-role="position-source"]').innerText(), /摄影|模型|表面/);
-    await fill(field('boom_rotation_deg'), 0); await fill(field('boom_elevation_deg'), 45); await fill(coord('heading'), 0); await save(); await settled(craneId);
+    await fill(field('boom_rotation_deg'), 0); await fill(field('boom_elevation_deg'), 45); await fill(coord('heading'), 0);
+    await panel().locator('[data-role="construction-class"]').selectOption('C');
+    await panel().locator('[data-role="manage-sensors"]').selectOption('yes'); await save(); await settled(craneId);
     const state = await saved(craneId); const expected = await page.evaluate(async () => { const m = await import('/src/machineryTelemetry.ts'); return m.canonicalBoomToSource(window.__managementWorkspace.machinery.asset, 0); });
     assert(Math.abs(state.parameters.boom_rotation_deg - expected) < 1e-8); assert.equal(Number(await field('boom_rotation_deg').inputValue()), 0);
     await page.locator('[data-dock="display"]').click(); const row = page.locator(`[data-display-id="machine:${craneId}"]`); assert.equal(await row.locator('[data-action="item-visibility"]').isDisabled(), false);
@@ -206,10 +234,19 @@ try {
     return { file: result.path, bytes: result.bytes.length, container: 'WebM', sensorChangedDuringCapture: true, decoded };
   });
   await check('fall-video-viewpoint-and-replay-project', async () => {
-    await page.locator('.tab[data-tab="rail-safety"]').click(); const rail = page.locator('.rail-safety-panel'); await rail.waitFor({ state: 'visible' });
+    await openTab('rail-safety'); const rail = page.locator('.rail-safety-panel'); await rail.waitFor({ state: 'visible' });
     await rail.locator('[data-action="tab-machine"]').click(); await rail.locator('[data-role="selection"]').selectOption(craneId);
-    await rail.locator('[data-action="fall-start"]').click();
+    await rail.locator('[data-action="section-analysis"]').click(); await rail.locator('[data-action="fall-start"]').click();
     await page.waitForFunction(() => { const d = window.__managementWorkspace.railSafety.scene.getSnapshot().fallDemo; return d.active && !d.loading && d.modelCreated; }, undefined, { timeout: 60000 });
+    const direction = await page.evaluate(async () => {
+      const workspace = window.__managementWorkspace;
+      const input = workspace.railSafety.scene.fallDemo.getInput();
+      const manifest = await fetch('/machinery/' + input.state.assetId + '/manifest.json').then(response => response.json());
+      const axis = manifest.config.boom.axis;
+      const boom = input.state.placement.heading + input.state.parameters.boom_rotation_deg + Math.atan2(axis[2], axis[0]) * 180 / Math.PI;
+      return { expected: ((boom + 90) % 360 + 360) % 360, actual: workspace.railSafety.scene.getSnapshot().fallDemo.direction };
+    });
+    assert(Math.abs(direction.actual - direction.expected) < 1e-7, JSON.stringify(direction));
     const select = rail.locator('[data-role="fall-export-view"]'); const choices = await select.locator('option').evaluateAll(options => options.map(o => ({ value: o.value, text: o.textContent })));
     const oblique = choices.find(o => /斜/.test(o.text)); assert(oblique); await select.selectOption(oblique.value);
     await rail.locator('[data-action="fall-export-video"]').click();
@@ -223,13 +260,14 @@ try {
     await page.waitForFunction(() => { const p = window.__managementWorkspace.railSafety; return p.scene.getSnapshot().fallDemo.playing; }, undefined, { timeout: 60000 });
     assert.deepEqual(await saved(craneId), before, 'Replay must not overwrite equipment ledger');
     await rail.locator('[data-action="fall-stop"]').click(); await capture('04-fall-export-and-project-replay');
-    return { video: video.path, project: project.path, choices, sceneReferences: data.scene.resources.length, ledgerUnchanged: true };
+    return { video: video.path, project: project.path, choices, direction, sceneReferences: data.scene.resources.length, ledgerUnchanged: true };
   });
   assert.deepEqual(report.pageErrors, []); assert.deepEqual(report.consoleErrors, []); report.result = 'passed';
 } catch (error) {
   report.result = 'failed'; report.failure = String(error.stack || error); process.exitCode = 1;
   if (activeCheck?.status === 'running') { activeCheck.status = 'failed'; activeCheck.error = report.failure; }
-  console.error(error); if (page) { await capture('failure').catch(() => {}); report.visibleText = (await page.locator('body').innerText().catch(() => '')).slice(-12000); report.runtime = await page.evaluate(() => { const v = window.__managementWorkspace?.viewer; if (!v) return {}; return { useDefaultRenderLoop: v.useDefaultRenderLoop, sceneMode: v.scene.mode, camera: v.camera.positionCartographic, primitives: Array.from({ length: v.scene.primitives.length }, (_, i) => { const p = v.scene.primitives.get(i); return { type: p?.constructor?.name, show: p.show, tilesLoaded: p.tilesLoaded, root: !!p.root, contentReady: p.root?.contentReady }; }) }; }).catch(() => ({})); }
+  await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
+  console.error(error); if (page && !page.isClosed()) { await capture('failure').catch(() => {}); report.visibleText = (await page.locator('body').innerText({timeout:5000}).catch(() => '')).slice(-12000); report.runtime = await page.evaluate(() => { const v = window.__managementWorkspace?.viewer; if (!v) return {}; return { useDefaultRenderLoop: v.useDefaultRenderLoop, sceneMode: v.scene.mode, camera: v.camera.positionCartographic, primitives: Array.from({ length: v.scene.primitives.length }, (_, i) => { const p = v.scene.primitives.get(i); return { type: p?.constructor?.name, show: p.show, tilesLoaded: p.tilesLoaded, root: !!p.root, contentReady: p.root?.contentReady }; }) }; }).catch(() => ({})); }
 } finally {
   report.finishedAt = new Date().toISOString(); await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
   await context?.close(); await browser?.close(); await server?.close();

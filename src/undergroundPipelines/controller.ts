@@ -62,7 +62,7 @@ export class UndergroundPipelinesController {
   private collision?: PipelineCollisionResult;
   private collisionFrame?: Matrix4;
   private checkedSignature?: string;
-  private xray = true;
+  private xray = false;
   private readonly events = new AbortController();
   private readonly stopWatching: () => void;
   private watchedAt = 0;

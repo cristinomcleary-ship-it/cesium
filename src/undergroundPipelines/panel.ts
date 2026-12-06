@@ -97,7 +97,7 @@ export class PipelinePanel {
       </fieldset>
       <section class="upp-section upp-result"><h3><b>05</b> 生成与碰撞检查</h3>
         <div class="upp-actions"><button type="button" class="upp-primary" data-upp-action="preview">生成预览</button><button type="button" data-upp-action="save">保存管线</button><button type="button" data-upp-action="check">检查范围碰撞</button><button type="button" data-upp-action="cancel">取消操作 / 放弃草稿</button></div>
-        <label class="upp-check upp-xray"><input type="checkbox" data-upp="xray">透视查看管线</label><p class="upp-hint">仅改变管线自身显示，不改变摄影、工程模型或碰撞尺寸。</p>
+        <label class="upp-check upp-xray"><input type="checkbox" data-upp="xray">透视查看管线</label><p class="upp-hint">开启后可在工作台查看被地表或结构遮挡的管段。展示视角按实际前后关系显示。</p>
         <p class="upp-hint">按工程模型的包围范围快速检查，不计算三角面。范围内的空隙也可能提示疑似碰撞，请定位复核。</p>
         <p class="upp-collision" data-upp="collision" aria-live="polite">生成后可检查管体与模型范围是否重叠。</p><div class="upp-hits" data-upp="hits"></div>
       </section>

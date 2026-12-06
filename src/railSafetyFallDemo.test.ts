@@ -7,6 +7,7 @@ import type { RailSafetyFallProjectionClient, RailSafetyFallProjectionResult } f
 import { loadMachineryAsset, type LoadedMachineryAsset } from './machinery/index.ts';
 import { MACHINERY_ASSET_VERSION, type MachineryMetadata } from './machineryTypes.ts';
 import { MACHINERY_PARAMETER_DEFAULTS } from './machineryValidation.ts';
+import { canonicalBoomToSource } from './machineryTelemetry.ts';
 
 let asset: LoadedMachineryAsset;
 test.before(async () => {
@@ -102,6 +103,25 @@ test('a pending Cesium datasource add is removed after cancellation and replaced
 });
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('new crane demonstrations default perpendicular to the posed boom and retain manual directions', async () => {
+  const f = fixture(), demo = new RailSafetyFallDemo(f.viewer, { loadAsset: async () => asset });
+  try {
+    for (const [heading, slew, expected] of [[0, 0, 270], [25, 90, 25], [350, 180, 80]]) {
+      const model = state();
+      model.placement.heading = heading;
+      model.parameters.boom_rotation_deg = canonicalBoomToSource(asset, slew);
+      const original = structuredClone(model);
+      assert.equal(await demo.start({ resourceId: 'crane', resourceName: '吊机', state: model }), true);
+      assert.ok(Math.abs(demo.getSnapshot().direction - expected) < 1e-8);
+      demo.set({ direction: 123, angle: 45 });
+      demo.reset();
+      assert.equal(demo.getSnapshot().direction, 123);
+      assert.deepEqual(model, original);
+    }
+  } finally { demo.dispose(); }
+});
+
 function projectionFixture() {
   const requests: { direction: number; angle: number; resolve: (result: RailSafetyFallProjectionResult) => void; reject: (error: Error) => void }[] = [];
   const canvases: HTMLCanvasElement[] = [];

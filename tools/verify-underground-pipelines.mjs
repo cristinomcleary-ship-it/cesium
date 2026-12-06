@@ -81,13 +81,13 @@ async function modelReady() {
   await page.waitForFunction(id => { const scene=window.__managementWorkspace?.viewer?.scene; if(!scene)return false; for(let i=0;i<scene.primitives.length;i++){const p=scene.primitives.get(i);if(p.id?.engineeringModelId===id&&p.ready)return true;}return false; },modelId,{timeout:60000});
 }
 async function framePhotography() {
-  await page.evaluate(async site => { const C=await import('/node_modules/.vite/deps/cesium.js'),v=window.__managementWorkspace.viewer;
+  await page.evaluate(async site => { const C=await import('/tools/fixtures/pipeline-cesium.ts'),v=window.__managementWorkspace.viewer;
     v.camera.cancelFlight();v.camera.lookAt(C.Cartesian3.fromDegrees(site.longitude,site.latitude,site.height),new C.HeadingPitchRange(0,-Math.PI/2,180));v.camera.lookAtTransform(C.Matrix4.IDENTITY);v.scene.requestRender(); },site);
   await page.waitForFunction(id=>{const w=window.__managementWorkspace;const item=w.safety.options.getImports().find(item=>item.id===id);if(!item)return false;w.viewer.scene.requestRender();return item.resource.tilesLoaded&&item.resource.root.contentReady;},photoId,{timeout:60000});await frames();
 }
 async function pickReference(east,north) {
   await framePhotography(); await field('target').selectOption(photoId); await action('pick').click();
-  const screen=await page.evaluate(async ({site,east,north})=>{const C=await import('/node_modules/.vite/deps/cesium.js'),v=window.__managementWorkspace.viewer;
+  const screen=await page.evaluate(async ({site,east,north})=>{const C=await import('/tools/fixtures/pipeline-cesium.ts'),v=window.__managementWorkspace.viewer;
     const matrix=C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromDegrees(site.longitude,site.latitude,site.height));
     const world=C.Matrix4.multiplyByPoint(matrix,new C.Cartesian3(east,north,0),new C.Cartesian3());const point=C.SceneTransforms.worldToWindowCoordinates(v.scene,world),rect=v.canvas.getBoundingClientRect();
     return {x:rect.left+point.x,y:rect.top+point.y,inside:point.x>=0&&point.x<rect.width&&point.y>=0&&point.y<rect.height};}, {site,east,north});
@@ -117,6 +117,51 @@ async function pipelineRuntime(id) {
   return page.evaluate(id=>{const v=window.__managementWorkspace.viewer,result=[];
     for(let i=0;i<v.scene.primitives.length;i++){const p=v.scene.primitives.get(i);const ids=p._instanceIds??[p.geometryInstances?.id];if(ids.some(key=>key?.undergroundPipelineId===id))result.push({show:p.show,ready:p.ready,depth:p.appearance?.renderState?.depthTest?.enabled});}
     return {objects:result,renderErrors:window.__pipelineRenderErrors,cameraInputs:v.scene.screenSpaceCameraController.enableInputs};},id);
+}
+
+// Compare actual framebuffer pixels with the same camera and geometry. Only the
+// synthetic cube is temporarily moved, to test both depth orders at one pixel.
+async function measurePipeOcclusion(plan) {
+  return page.evaluate(async ({plan,modelId}) => {
+    const C=await import('/tools/fixtures/pipeline-cesium.ts');
+    const viewer=window.__managementWorkspace.viewer, scene=viewer.scene;
+    const primitives=Array.from({length:scene.primitives.length},(_,i)=>scene.primitives.get(i));
+    const cube=primitives.find(item=>item.id?.engineeringModelId===modelId);
+    const pipe=primitives.find(item=>(item._instanceIds??[item.geometryInstances?.id]).some(id=>id?.undergroundPipelineId===plan.id));
+    const positions=plan.path.map(p=>C.Cartesian3.fromDegrees(p.longitude,p.latitude,p.height));
+    const center=C.Cartesian3.lerp(positions[0],positions.at(-1),.5,new C.Cartesian3());
+    const side=C.Cartesian3.lerp(positions[0],positions.at(-1),.7,new C.Cartesian3());
+    viewer.camera.cancelFlight();
+    viewer.camera.lookAt(center,new C.HeadingPitchRange(0,-Math.PI/2,48));
+    viewer.camera.lookAtTransform(C.Matrix4.IDENTITY);
+    const {renderFixtureFrames}=await import('/tools/fixtures/render-fixture-frames.ts');
+    await renderFixtureFrames(scene,3);
+    const read = async () => {
+      let sample;
+      const release=scene.postRender.addEventListener(()=>{
+        sample=[center,side].map(world=>{
+          const windowPoint=C.SceneTransforms.worldToWindowCoordinates(scene,world);
+          const x=Math.round(windowPoint.x*scene.drawingBufferWidth/viewer.canvas.clientWidth);
+          const y=scene.drawingBufferHeight-1-Math.round(windowPoint.y*scene.drawingBufferHeight/viewer.canvas.clientHeight);
+          return [...scene.context.readPixels({x,y,width:1,height:1})].slice(0,3);
+        });
+      });
+      try { await renderFixtureFrames(scene,2); return sample; } finally { release(); }
+    };
+    const savedMatrix=C.Matrix4.clone(cube.modelMatrix), savedShow=pipe.show;
+    try {
+      const throughCube=await read();
+      pipe.show=false;
+      const backRemoved=await read();
+      const normal=C.Ellipsoid.WGS84.geodeticSurfaceNormal(center,new C.Cartesian3());
+      const offset=C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(normal,-10,new C.Cartesian3()));
+      cube.modelMatrix=C.Matrix4.multiply(offset,savedMatrix,new C.Matrix4());
+      const loweredCube=await read();
+      pipe.show=true;
+      const front=await read();
+      return {throughCube,backRemoved,loweredCube,front};
+    } finally { cube.modelMatrix=savedMatrix; pipe.show=savedShow; scene.requestRender(); }
+  },{plan,modelId});
 }
 
 try {
@@ -167,6 +212,11 @@ try {
     assert.equal((await plans()).length,1);return {pick,result,id:planId,referenceHeight:saved.reference.height,centerHeight:saved.path[0].height,sourceHash:saved.source.sha256};
   });
   await check('cancelled-navigation-retains-draft-and-saved-record',async()=>{
+    assert.equal(await field('xray').isChecked(),false);
+    await field('xray').check();await frames();
+    assert.equal((await pipelineRuntime(planId)).objects[0].depth,false);
+    await field('xray').uncheck();await frames();
+    assert.equal((await pipelineRuntime(planId)).objects[0].depth,true);
     await field('name').fill('尚未保存的修改');const prompt=await dialogAction(()=>openTab('models'),false);assert.match(prompt,/未保存/);assert.equal(await panel().isVisible(),true);assert.equal(await field('name').inputValue(),'尚未保存的修改');
     assert.equal((await plans())[0].name,'管线验收 · 碰撞线路');await page.locator('[data-dock="display"]').click();await page.locator('[data-dock="editor"]').click();assert.equal(await field('name').inputValue(),'尚未保存的修改');
     await dialogAction(()=>action('cancel').click(),true);return {prompt,draftRetained:true,directoryRoundtripRetained:true,savedRecordUnchanged:true};
@@ -186,10 +236,10 @@ try {
     const entry=page.locator('[data-sp-category="地下管线"]');await page.waitForFunction(()=>document.querySelector('[data-sp-category="地下管线"] strong')?.textContent==='1',undefined,{timeout:60000});
     await entry.click();const object=page.locator(`[data-sp-object="pipeline:${planId}"]`);await object.waitFor({state:'visible'});
     await page.waitForFunction(id=>!document.querySelector(`[data-sp-object="pipeline:${id}"]`)?.disabled,planId,{timeout:60000});
-    await frames();const before=await pipelineRuntime(planId);assert.equal(before.objects.length,1);assert.equal(before.objects[0].show,true);assert.equal(before.objects[0].depth,false);
+    await frames();const before=await pipelineRuntime(planId);assert.equal(before.objects.length,1);assert.equal(before.objects[0].show,true);assert.equal(before.objects[0].depth,true);
     await object.click();await frames();assert.equal(await page.locator('body.scene-presentation-open').count(),1);assert.equal((await plans())[0].id,planId);
     await screenshot('03-direct-presentation-pipeline');await page.locator('[data-sp-action="workbench"]').click();
-    return{restoredWithoutOpeningEditor:true,pipelineOverview:1,actualPrimitiveVisible:true,pipeOnlyXray:true,locatedFromPresentation:true};
+    return{restoredWithoutOpeningEditor:true,pipelineOverview:1,actualPrimitiveVisible:true,pipeDepthTest:true,locatedFromPresentation:true};
   });
   await check('presentation-views-control-native-layers-and-preserve-pipeline-record',async()=>{
     const originalPlan = (await plans())[0];
@@ -210,6 +260,15 @@ try {
       assert.equal(runtime.objects.length,1);
       assert.equal(runtime.objects[0].show,pipeline);
       evidence.push({view,photography,structure,pipeline});
+      if (view==='pipelines') {
+        assert.equal(runtime.objects[0].depth,true);
+        const pixels=await measurePipeOcclusion(originalPlan);
+        const gap=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])));
+        assert.ok(gap(pixels.throughCube[0],pixels.backRemoved[0])<=3,'Structure must occlude the center of the pipe: '+JSON.stringify(pixels));
+        assert.ok(gap(pixels.throughCube[1],pixels.backRemoved[1])>30,'Exposed pipe must remain visible beside the structure: '+JSON.stringify(pixels));
+        assert.ok(gap(pixels.loweredCube[0],pixels.front[0])>30,'Pipe must occlude the structure when it passes in front: '+JSON.stringify(pixels));
+        evidence.at(-1).occlusionPixels=pixels;
+      }
     }
     await page.locator('[data-sp-action="workbench"]').click();
     assert.equal((await pipelineRuntime(planId)).objects[0].show,true);

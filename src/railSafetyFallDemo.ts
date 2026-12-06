@@ -7,7 +7,7 @@ import { createMachineryGlb, type LoadedMachineryAsset } from './machinery/index
 import type { MachineryMetadata } from './machineryTypes';
 import type { FallSupportRectangle } from './railSafetyGeometry';
 import {
-  computeRailSafetyFallDemoPose, prepareRailSafetyFallDemo, type PreparedRailSafetyFallDemo,
+  computeRailSafetyFallDemoPose, defaultRailSafetyFallDirection, prepareRailSafetyFallDemo, type PreparedRailSafetyFallDemo,
 } from './railSafetyFallDemoGeometry';
 import { DEFAULT_RAIL_SAFETY_DISPLAY, type RailSafetyAreaDisplay, type RailSafetyRangeEffect } from './railSafetyDisplay';
 import {
@@ -99,6 +99,7 @@ export class RailSafetyFallDemo {
       const asset = await this.options.loadAsset(saved.state.assetId);
       if (!current()) return false;
       if (asset.id !== saved.state.assetId || asset.version !== saved.state.assetVersion) throw new Error('机械模型版本不匹配，无法创建演示副本');
+      this.snapshot.direction = defaultRailSafetyFallDirection(asset, saved.state);
       const prepared = prepareRailSafetyFallDemo(asset, saved.state, saved.support);
       const buffer = createMachineryGlb(asset, saved.state.parameters, { proportional: saved.state.proportional });
       if (!current()) return false;

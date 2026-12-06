@@ -7,6 +7,8 @@ import type { LoadedMachineryAsset } from './machinery/types';
 import { MACHINERY_ASSET_VERSION } from './machineryTypes';
 import { canonicalBoomToSource, MachineryTelemetryState, defaultMachineryTelemetryConfig } from './machineryTelemetry';
 import { MachineryPoseRecorder, machineryPoseBeijingTime, machineryPoseCsvCell, poseProvenanceFromTelemetry, type MachineryPoseSnapshot } from './machineryPoseRecorder';
+import { machineryReplayFrames, guardReplayFrames, loadMachineryReplay } from './fieldReplayData';
+import type { RailSafetyPositionSample } from './railSafetyTypes';
 
 let assetPromise: Promise<LoadedMachineryAsset> | undefined;
 const time = Date.parse('2026-10-29T02:30:00.123Z');
@@ -26,6 +28,70 @@ function memoryStorage() {
   const data = new Map<string, string>();
   return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
 }
+
+test('isolated replay reconstructs recorded dimensions, source angles, offsets, selection and capture boundaries', async () => {
+  let clock = time;
+  const recorder = new MachineryPoseRecorder({ now: () => clock++ }), first = await input();
+  const source = { ...first, modelFrontAxisDeg: 10 };
+  recorder.start(source);
+  const longer = edited(source, { boom_length_m: 7 });
+  recorder.observe(longer);
+  const recalibrated = { ...longer, modelFrontAxisDeg: 70 };
+  recorder.observe(recalibrated);
+  // Keep both canonical angles unchanged while the source frame changes around them.
+  const adjusted = { ...recalibrated, modelFrontAxisDeg: 90, state: { ...recalibrated.state,
+    parameters: { ...recalibrated.state.parameters, boom_rotation_deg: recalibrated.state.parameters.boom_rotation_deg + 20 },
+    placement: { ...recalibrated.state.placement, longitude: 121, heading: recalibrated.state.placement.heading - 20 } } };
+  recorder.observe(adjusted); recorder.stop(); recorder.start(first);
+  const entries = recorder.entriesFor('p1', 'crane1'), original = JSON.stringify(entries);
+  const frames = machineryReplayFrames(entries, new Map([['crane', first.asset]]));
+  for (const [i, expected] of [first, longer, recalibrated, adjusted, first].entries()) {
+    assert.ok(frames[i].pose);
+    assert.deepEqual(frames[i].pose!.placement, expected.state.placement);
+    for (const [key, value] of Object.entries(expected.state.parameters)) {
+      assert.ok(Math.abs(frames[i].pose!.parameters[key] - value) < 1e-8, key);
+    }
+  }
+  assert.ok(frames[4].segment > frames[3].segment);
+  const incomplete = structuredClone(entries[0]); incomplete.changes = incomplete.changes.filter(change => change.field !== 'body_height_m');
+  const partial = machineryReplayFrames([incomplete], new Map([['crane', first.asset]]));
+  assert.equal(partial[0].pose, undefined); assert.equal(partial[0].position.latitude, first.state.placement.latitude);
+  assert.equal(JSON.stringify(entries), original);
+  assert.deepEqual(recorder.entriesFor('other', 'crane1'), []); assert.deepEqual(recorder.entriesFor('p1', 'other'), []);
+});
+
+test('guard track uses sampled UTC positions and does not connect stale gaps', () => {
+  const samples: RailSafetyPositionSample[] = [0, 1000, 32_000].map((delta, i) => ({
+    projectId: 'p1', deviceId: 'device', coordinateSystem: 'WGS84', position: { longitude: 120 + i / 100, latitude: 31, height: 20 },
+    accuracyMeters: 1.2, timestamp: new Date(time + delta).toISOString(), source: 'measured',
+  }));
+  const frames = guardReplayFrames(samples, 30);
+  assert.deepEqual(frames.map(frame => frame.segment), [1, 1, 2]);
+  assert.deepEqual(frames.map(frame => frame.time), [time, time + 1000, time + 32000]);
+  assert.match(frames[0].detail, /device.*1\.2 m/);
+  assert.deepEqual(frames.at(-1)!.position, samples[2].position);
+});
+
+test('pose playback isolates unavailable assets to their time window and never guesses unrecorded legacy boom angles', async () => {
+  const source = await input(), recorder = new MachineryPoseRecorder({ now: () => time });
+  recorder.start(source);
+  const [first] = recorder.entriesFor('p1', 'crane1');
+  const missingAngle = structuredClone(first);
+  missingAngle.recordedAt = new Date(time + 500).toISOString();
+  missingAngle.changes = first.changes.filter(change => change.field !== 'boom_rotation_deg');
+  const later = { ...first, assetId: 'pile' as const, recordedAt: new Date(time + 1000).toISOString() };
+  const calls: string[] = [];
+  const loader = async (id: string) => { calls.push(id); if (id !== 'crane') throw new Error('Unavailable'); return source.asset; };
+  const signal = new AbortController().signal;
+  const current = await loadMachineryReplay([first, missingAngle, later], 'pose', time, time + 500, signal, loader);
+  assert.deepEqual(calls, ['crane']); assert.equal(current.frames.length, 1); assert.match(current.note, /1 条记录缺少完整有效/);
+  calls.length = 0;
+  const combined = await loadMachineryReplay([first, missingAngle, later], 'pose', time, time + 1000, signal, loader);
+  assert.deepEqual(calls, ['crane', 'pile']); assert.equal(combined.frames.length, 1); assert.match(combined.note, /1 条记录的模型资产未载入/);
+  calls.length = 0;
+  const route = await loadMachineryReplay([first, missingAngle, later], 'track', time, time + 1000, signal, loader);
+  assert.deepEqual(calls, []); assert.equal(route.frames.length, 3);
+});
 
 test('explicit start captures one complete snapshot, subsequent records contain only changes in canonical units', async () => {
   const source = await input();
