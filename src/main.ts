@@ -99,6 +99,7 @@ import './functionCenters.css';
 import './workbenchTheme.css';
 import { workbenchIcon } from './workbenchIcons';
 import { ScenePresentation, type ScenePresentationAction, type ScenePresentationItem } from './scenePresentation';
+import { bindRecordingArNavigation } from './recordingArNavigation';
 import { combinedSceneBounds, presentationOverrides, viewLayerVisible, type PresentationView } from './scenePresentationViews';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
@@ -700,6 +701,7 @@ let safetyWorkspace: SafetyWorkspace | undefined;
 let safetyWorkspaceLoading: Promise<SafetyWorkspace> | undefined;
 let managementWorkspace: ManagementWorkspace | undefined;
 let managementWorkspaceLoading: Promise<ManagementWorkspace> | undefined;
+let recordingContextPending = true;
 let sceneLibraryContextFingerprint = '', sceneLibraryContextRevision = 0;
 let projectLibrary: SceneLibrary | undefined;
 let videoModelOverlay: VideoModelOverlay | undefined;
@@ -3546,6 +3548,11 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
           }
         },
       });
+      void managementWorkspace.ready.then(() => {
+        // Finishing the initial lookup also establishes the scope on a signed-out desktop.
+        recordingContextPending = false;
+        scenePresentation?.setRecordingContext(getSceneLibraryContextKey());
+      });
       if (import.meta.env.DEV) Object.assign(window, { __managementWorkspace: managementWorkspace });
       return managementWorkspace;
     }).catch(error => { managementWorkspaceLoading = undefined; throw error; });
@@ -3580,7 +3587,8 @@ function renderWorkbenchMachinery(): void {
   liveCameraSetup?.syncContext();
   // Observe every permission/context notification, including revoke then grant
   // back to the same values, so an older asynchronous restore stays obsolete.
-  getSceneLibraryContextKey();
+  const key = getSceneLibraryContextKey();
+  scenePresentation?.setRecordingContext(key, recordingContextPending);
   getPhotogrammetryContextKey();
   photogrammetryEditor?.refreshValidity();
   // Session changes must also revoke paused AR copies before another frame renders.
@@ -3600,7 +3608,8 @@ function setWorkbenchDock(mode: 'display' | 'editor'): void {
 function publishScenePresentation(): void {
   const snapshot = managementWorkspace?.ui.getSnapshot();
   const projectName = snapshot?.projects.find(project => project.id === snapshot.projectId)?.name ?? '当前工程';
-  scenePresentation?.setSnapshot({ contextKey: getSceneLibraryContextKey(), projectName, items: scenePresentationItems, view: presentationView,
+  scenePresentation?.setSnapshot({ contextKey: getSceneLibraryContextKey(), recordingContextPending,
+    projectName, items: scenePresentationItems, view: presentationView,
     overrides: presentationOverrides(presentationView, sceneDisplayOverrides, scenePresentationItems),
     ready: scenePresentationReady, error: scenePresentationError || projectLibrary?.loadError || undefined });
 }
@@ -4014,6 +4023,8 @@ scenePresentation = new ScenePresentation(document.getElementById('app')!, {
 });
 // A deferred camera request must yield to a map gesture or an explicit object locate.
 const presentationNavigationEvents = new AbortController();
+bindRecordingArNavigation(document.querySelector<HTMLAnchorElement>('.app-header a[href="/ar-v2.html"]')!,
+  () => scenePresentation?.hasActiveScreenCapture ?? false, presentationNavigationEvents.signal);
 let liveOwnsLibraryCamera = false;
 const liveNavigation = new LiveCameraNavigation(viewer, {
   begin: () => {

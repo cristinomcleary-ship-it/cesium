@@ -2,8 +2,6 @@ import { addVideoOverlayWebmDuration, videoOverlayExportFileName } from './video
 
 type Phase = 'idle' | 'choosing' | 'recording' | 'finishing';
 type Clip = { url: string; filename: string; duration: number; bytes: number };
-const maxSeconds = 30 * 60;
-const maxBytes = 256 * 1024 * 1024;
 const clock = (seconds: number) => [Math.floor(seconds / 60), Math.floor(seconds % 60)].map(n => String(n).padStart(2, '0')).join(':');
 
 /** Captures the browser-selected display surface, including the presentation's DOM and camera windows. */
@@ -14,11 +12,10 @@ export class PresentationScreenRecorder {
   private clip?: Clip;
   private started = 0;
   private generation = 0;
-  private durationTimer?: number;
   private finalTimer?: number;
   private message = '';
   private showPanel = false;
-  private active = false;
+  private onDisplay = false;
   private readonly toggle: HTMLButtonElement;
   private readonly panel: HTMLElement;
   private readonly preview: HTMLVideoElement;
@@ -29,8 +26,8 @@ export class PresentationScreenRecorder {
 
   constructor(private readonly host: HTMLElement) {
     host.innerHTML = `<button type="button" class="sp-record-toggle" data-sp-record aria-expanded="false"><i aria-hidden="true"></i><span>录屏</span></button>
-      <section class="sp-record-panel" hidden aria-label="展示录屏">
-        <div class="sp-record-heading"><strong>展示录屏</strong><button type="button" data-rec="close" aria-label="收起录屏面板">收起</button></div>
+      <section class="sp-record-panel" hidden aria-label="平台录屏">
+        <div class="sp-record-heading"><strong>平台录屏</strong><button type="button" data-rec="close" aria-label="收起录屏面板">收起</button></div>
         <p role="status" data-record-status></p>
         <video controls playsinline preload="metadata" aria-label="录屏预览" hidden></video>
         <div class="sp-record-actions" hidden><button type="button" data-rec="preview">预览</button><a download>导出视频</a><button type="button" data-rec="again">重新录制</button><small>重新录制成功后将替换当前片段。</small></div>
@@ -60,14 +57,15 @@ export class PresentationScreenRecorder {
 
   private render(): void {
     const recording = this.phase === 'recording';
+    this.host.hidden = !this.onDisplay && this.phase === 'idle' && !this.clip && !this.showPanel;
     this.host.dataset.phase = this.phase;
-    this.toggle.querySelector('span')!.textContent = recording ? '停止' : this.phase === 'choosing' ? '待授权' :
+    this.toggle.querySelector('span')!.textContent = recording ? '结束录屏' : this.phase === 'choosing' ? '待授权' :
       this.phase === 'finishing' ? '处理中' : this.clip ? '录屏结果' : '录屏';
-    this.toggle.dataset.compactLabel = recording ? '停止' : this.phase === 'finishing' ? '处理' : this.phase === 'choosing' ? '授权' : this.clip ? '片段' : '录屏';
-    this.toggle.title = recording ? '停止录屏' : this.clip ? '查看和导出本次录屏' : '在浏览器共享对话框中选择当前标签页或展示窗口';
-    this.toggle.setAttribute('aria-label', recording ? '停止录屏' : this.phase === 'idle' && !this.clip ? '开始录屏' : this.toggle.textContent!);
+    this.toggle.dataset.compactLabel = recording ? '结束' : this.phase === 'finishing' ? '处理' : this.phase === 'choosing' ? '授权' : this.clip ? '片段' : '录屏';
+    this.toggle.title = recording ? '结束录屏' : this.clip ? '查看和导出本次录屏' : '在浏览器共享对话框中选择当前标签页或窗口';
+    this.toggle.setAttribute('aria-label', recording ? '结束录屏' : this.phase === 'idle' && !this.clip ? '开始录屏' : this.toggle.textContent!);
     this.toggle.disabled = this.phase === 'finishing' || this.phase === 'choosing';
-    this.panel.hidden = !this.showPanel || !this.active;
+    this.panel.hidden = !this.showPanel;
     this.toggle.setAttribute('aria-expanded', String(!this.panel.hidden));
     this.status.textContent = this.message;
     this.actions.hidden = !this.clip || this.phase !== 'idle';
@@ -83,21 +81,19 @@ export class PresentationScreenRecorder {
   }
 
   dismiss(): boolean {
-    if (!this.showPanel || !this.active) return false;
+    if (!this.showPanel) return false;
     this.showPanel = false; this.render();
-    if (!this.toggle.disabled) this.toggle.focus({preventScroll:true});
+    if (!this.host.hidden && !this.toggle.disabled) this.toggle.focus({preventScroll:true});
     return true;
   }
 
   setActive(active: boolean): void {
-    this.active = active;
-    if (!active) {
-      this.showPanel = false;
-      if (this.phase === 'choosing') { this.generation++; this.phase = 'idle'; this.message = this.clip ? this.clipInfo() : ''; }
-      else if (this.phase === 'recording') this.stop();
-    }
+    this.onDisplay = active;
+    this.showPanel = false;
     this.render();
   }
+
+  get hasActiveCapture(): boolean { return this.phase !== 'idle'; }
 
   private clipInfo(): string {
     if (!this.clip) return '';
@@ -105,10 +101,10 @@ export class PresentationScreenRecorder {
   }
 
   private async start(): Promise<void> {
-    if (this.phase !== 'idle' || !this.active) return;
+    if (this.phase !== 'idle' || this.host.hidden) return;
     const generation = ++this.generation;
     this.phase = 'choosing'; this.showPanel = true;
-    this.message = '请在浏览器中选择当前标签页或展示窗口，然后点击共享。静音录制，单段最长30分钟。'; this.render();
+    this.message = '请选择当前标签页或窗口并共享。录屏不含声音，返回工作台后会继续录制。'; this.render();
     try {
       if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined')
         throw new Error('此浏览器未提供屏幕录制，请使用桌面版 Edge 或 Chrome。');
@@ -121,32 +117,36 @@ export class PresentationScreenRecorder {
       this.stream = stream;
       const video = stream.getVideoTracks()[0];
       if (!video || video.readyState === 'ended') throw new Error('共享画面已关闭，请重新录制。');
-      const encoder = new MediaRecorder(stream, {mimeType, videoBitsPerSecond: 5_000_000});
-      this.encoder = encoder;
-      const chunks: Blob[] = [];
-      let bytes = 0;
-      encoder.ondataavailable = event => {
-        if (generation !== this.generation || !event.data.size) return;
-        chunks.push(event.data); bytes += event.data.size;
-        if (bytes >= maxBytes) this.stop('录屏达到 256 MB，已自动结束。');
-      };
-      encoder.onerror = () => this.fail(generation, '录屏编码失败，请重试。');
-      encoder.onstop = () => { void this.finish(generation, chunks, encoder.mimeType || mimeType); };
-      video.addEventListener('ended', () => { if (generation === this.generation) this.stop(); }, {once:true});
-      encoder.start(1000);
-      this.started = performance.now(); this.phase = 'recording'; this.showPanel = false; this.message = '';
-      this.durationTimer = window.setTimeout(() => this.stop('录屏达到 30 分钟，已自动结束。'), maxSeconds * 1000);
-      this.render();
+      video.addEventListener('ended', () => { if (this.stream === stream) this.stop(); }, {once:true});
+      this.beginEncoding(stream, mimeType);
     } catch (error) {
       const denied = error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError');
       this.fail(generation, denied ? '未获得屏幕共享权限，可重新发起录屏。' : error instanceof Error ? error.message : '无法开始录屏，请重试。');
     }
   }
 
-  private stop(reason = ''): void {
+  private beginEncoding(stream: MediaStream, mimeType: string): void {
+    const generation = this.generation;
+    const encoder = new MediaRecorder(stream, {mimeType, videoBitsPerSecond: 5_000_000});
+    this.encoder = encoder;
+    const parts: Blob[] = [], batch: Blob[] = [];
+    encoder.ondataavailable = event => {
+      if (generation !== this.generation || !event.data.size) return;
+      batch.push(event.data);
+      // Group immutable blob references without reading the video into the JS heap.
+      if (batch.length >= 60) parts.push(new Blob(batch.splice(0)));
+    };
+    encoder.onerror = () => this.fail(generation, '录屏编码失败，请重试。');
+    encoder.onstop = () => { void this.finish(generation, parts.concat(batch), encoder.mimeType || mimeType); };
+    encoder.start(1000);
+    this.started = performance.now(); this.phase = 'recording'; this.showPanel = false;
+    this.message = ''; this.render();
+  }
+
+  private stop(): void {
     if (this.phase !== 'recording') return;
     const generation = this.generation;
-    this.phase = 'finishing'; this.message = reason;
+    this.phase = 'finishing';
     this.render();
     try {
       if (this.encoder?.state === 'recording') this.encoder.stop();
@@ -167,7 +167,7 @@ export class PresentationScreenRecorder {
       this.clearClip();
       this.clip = {url:URL.createObjectURL(blob), filename, duration, bytes:blob.size};
       this.message = [this.message, this.clipInfo()].filter(Boolean).join(' ');
-      this.phase = 'idle'; this.showPanel = this.active; this.render();
+      this.phase = 'idle'; this.showPanel = true; this.render();
     } catch (error) { this.fail(generation, error instanceof Error ? error.message : '生成视频失败，请重新录制。'); }
   }
 
@@ -176,27 +176,42 @@ export class PresentationScreenRecorder {
     this.stream = undefined;
   }
 
-  private releaseCapture(): void {
-    window.clearTimeout(this.durationTimer); window.clearTimeout(this.finalTimer);
+  private releaseEncoder(): void {
+    window.clearTimeout(this.finalTimer);
     if (this.encoder) {
       this.encoder.ondataavailable = this.encoder.onerror = this.encoder.onstop = null;
       if (this.encoder.state !== 'inactive') this.encoder.stop();
       this.encoder = undefined;
     }
-    this.stopTracks();
   }
+
+  private releaseCapture(): void { this.releaseEncoder(); this.stopTracks(); }
 
   private fail(generation: number, message: string): void {
     if (generation !== this.generation) return;
     this.generation++; this.releaseCapture(); this.phase = 'idle';
     this.message = message + (this.clip ? ' 上次录屏仍可预览和导出。' : '');
-    this.showPanel = this.active; this.render();
+    this.showPanel = true; this.render();
   }
 
   private clearClip(): void {
     this.hidePreview();
     if (this.clip) URL.revokeObjectURL(this.clip.url);
     this.clip = undefined;
+  }
+
+  contextChanged(): void {
+    // The new account/project may keep sharing, but cannot export frames from the old scope.
+    this.clearClip();
+    if (this.phase === 'choosing') { this.render(); return; }
+    const stream = this.stream, mimeType = this.encoder?.mimeType;
+    if (this.phase !== 'recording' || !stream || !mimeType) { this.reset(); return; }
+    const generation = ++this.generation;
+    this.releaseEncoder();
+    try {
+      this.beginEncoding(stream, mimeType);
+      this.message = '已切换账号、工程或权限，录像仅包含切换后的画面。';
+    } catch { this.fail(generation, '当前共享画面无法继续编码，请重新录制。'); }
   }
 
   reset(): void {

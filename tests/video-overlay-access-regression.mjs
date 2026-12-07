@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import ts from 'typescript';
+import { viewLayerVisible } from '../src/scenePresentationViews.ts';
 import { BoundingSphere, Cartesian3, EllipsoidTerrainProvider, Event, GroundPolylinePrimitive, JulianDate, Matrix4, Primitive, PrimitiveCollection, Transforms } from 'cesium';
 
 // Exercise the production host callbacks and AR resource owner together, without WebGL.
@@ -81,14 +82,17 @@ try {
   };
   const sceneEffectsCoordinator = new SceneEffectsCoordinator();
   sceneEffectsCoordinator.register('surface-edit', () => surfaceEdits.suspendExternalSceneEffects());
-  const host = new Function('managementWorkspace', 'imports', 'videoModelOverlay', 'viewer', 'scheduleSceneDisplay', 'modelEditor', 'projectLibrary', 'sceneDisplayPanel', 'document', 'surfaceEdits', 'cadLoads', 'sceneEffectsCoordinator', 'photogrammetryEditor', `
+  const recordingNotifications = [];
+  const host = new Function('managementWorkspace', 'imports', 'videoModelOverlay', 'viewer', 'scheduleSceneDisplay', 'modelEditor', 'projectLibrary', 'sceneDisplayPanel', 'document', 'surfaceEdits', 'cadLoads', 'sceneEffectsCoordinator', 'photogrammetryEditor', 'viewLayerVisible', 'scenePresentation', `
     let sceneDisplayOverrides = {}, resumeVideoOverlayInteractions;
+    const presentationView = undefined, liveCameraDisplay = undefined, liveCameraSetup = undefined, recordingContextPending = false;
     let sceneLibraryContextFingerprint = '', sceneLibraryContextRevision = 0;
     let photogrammetryContextFingerprint = '', photogrammetryContextRevision = 0, photogrammetryEditContext;
     const markupTools = undefined, temporaryWorks = undefined, undergroundPipelines = undefined, modelQualityTrackers = new Map(), videoArFusion = { invalidateProjection() {} }, modelAppearancePanel = { close() {} };
     const publishScenePresentation = () => {};
     ${hostCode}`)(
-    { getWorkbenchLayerAccess: () => permissions, getWorkbenchMachineryState: () => context, canEditSceneLibraryModels: () => photoCanEdit && permissions.models, setWorkbenchDisplayVisibility() {} }, imports, owner, viewer, () => scheduled++, { select() {}, getSelected: () => undefined, endEditing() {} }, { saveView() {}, render() {} }, { labelsVisible: true }, globalThis.document, surfaceEdits, cadLoads, sceneEffectsCoordinator, photogrammetryEditor);
+    { getWorkbenchLayerAccess: () => permissions, getWorkbenchMachineryState: () => context, canEditSceneLibraryModels: () => photoCanEdit && permissions.models, setWorkbenchDisplayVisibility() {} }, imports, owner, viewer, () => scheduled++, { select() {}, getSelected: () => undefined, endEditing() {} }, { saveView() {}, render() {} }, { labelsVisible: true }, globalThis.document, surfaceEdits, cadLoads, sceneEffectsCoordinator, photogrammetryEditor,
+    viewLayerVisible, { setRecordingContext: (key, pending) => recordingNotifications.push({ key, pending }) });
   owner.options = { getImports: host.getImports, getRecord: () => undefined, onExit: host.onExit, canAccessVideo: host.canAccessVideo, suspendExternalSceneEffects: host.suspendExternalSceneEffects };
   const initialContextKey = host.getSceneLibraryContextKey();
   assert.equal(host.getSceneLibraryContextKey(), initialContextKey);
@@ -160,6 +164,7 @@ try {
   viewer.useDefaultRenderLoop = true; owner.presentation.style.visibility = '';
   permissions.models = false;
   host.renderWorkbenchMachinery(); // Existing session-change callback; no playback frame is delivered.
+  assert.deepEqual(recordingNotifications, [{ key: host.getSceneLibraryContextKey(), pending: false }]);
   assert.equal(owner.cachedPreview, undefined, 'revocation removes the baked preview containing restricted model pixels');
   assert.equal(cachePaused, 1); assert.equal(cacheReleased, 1);
   assert.equal(viewer.useDefaultRenderLoop, true, 'revocation preserves the independent map render loop');

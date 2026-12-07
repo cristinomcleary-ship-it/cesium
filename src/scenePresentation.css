@@ -109,6 +109,36 @@ body.scene-presentation-open .shell .cesium-widget-credits { opacity: 1; }
 .sp-header-side { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; min-width: 0; padding-bottom: 12px; }
 .sp-header-left { justify-content: flex-start; padding-left: 10px; }
 .sp-record { position: relative; flex: 0 0 auto; }
+.sp-record[hidden] { display: none !important; }
+.sp-record-workbench {
+  position: fixed;
+  z-index: 1020;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  color: #e3f3ff;
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+.sp-record-workbench button {
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid #46768c;
+  border-radius: 4px;
+  color: #e3f3ff;
+  background: #0d293e;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sp-record-workbench button:disabled { cursor: default; }
+.sp-record-workbench :is(button, a):focus-visible { outline: 2px solid #abf2ff; outline-offset: 2px; }
+.sp-record-workbench .sp-record-panel {
+  box-sizing: border-box;
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+}
 .sp-record-toggle { display: inline-flex; align-items: center; gap: 7px; }
 .sp-record-toggle i { width: 10px; height: 10px; border: 2px solid currentColor; border-radius: 50%; color: #9ce2ef; }
 .sp-record[data-phase="recording"] .sp-record-toggle i { background: #ff9b89; border-color: #ff9b89; border-radius: 2px; }

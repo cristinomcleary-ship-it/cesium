@@ -11,6 +11,7 @@ export type ScenePresentationAction = 'workbench' | 'display' | 'home' | 'import
 export type ScenePresentationItem = SceneDisplayItem & { startFallDemo?: StartPresentationFallDemo };
 export type ScenePresentationSnapshot = {
   contextKey?: string;
+  recordingContextPending?: boolean;
   projectName: string;
   items: readonly ScenePresentationItem[];
   overrides: Readonly<Record<string, boolean>>;
@@ -56,10 +57,14 @@ export class ScenePresentation {
   private readonly basemap: HTMLSelectElement;
   private readonly effects: ScenePresentationEffects;
   private readonly recording: PresentationScreenRecorder;
+  private recordingContextKey: string | undefined;
+  private recordingContextEstablished = false;
+  private readonly recordHost: HTMLElement;
+  private readonly recordSlot: HTMLElement;
   private readonly fallDemo: ScenePresentationFallDemo;
   private readonly listeners: (() => void)[] = [];
 
-  constructor(container: HTMLElement, private readonly options: Options) {
+  constructor(private readonly container: HTMLElement, private readonly options: Options) {
     this.root = document.createElement('section');
     this.root.className = 'scene-presentation';
     this.root.hidden = true;
@@ -108,7 +113,15 @@ export class ScenePresentation {
         .find(button => button.dataset.spFall === id && !button.disabled);
       (entry ?? this.search).focus({ preventScroll: true });
     });
-    this.recording = new PresentationScreenRecorder(this.node('.sp-record'));
+    this.recordHost = this.node('.sp-record');
+    this.recordSlot = this.recordHost.parentElement!;
+    this.recording = new PresentationScreenRecorder(this.recordHost);
+    this.listen(window, 'pagehide', () => this.recording.reset());
+    this.listen(this.recordHost, 'keydown', event => {
+      if (!this.openState && (event as KeyboardEvent).key === 'Escape' && this.recording.dismiss()) {
+        event.preventDefault(); event.stopPropagation();
+      }
+    });
     this.clock = this.node('[data-sp-clock]');
     this.objects = this.node('[data-sp-objects]');
     this.search = this.node<HTMLInputElement>('.sp-search input');
@@ -171,7 +184,15 @@ export class ScenePresentation {
     target.addEventListener(type, listener); this.listeners.push(() => target.removeEventListener(type, listener));
   }
   get isOpen(): boolean { return this.openState; }
+  get hasActiveScreenCapture(): boolean { return this.recording.hasActiveCapture; }
   closeFallDemo(): void { this.fallDemo.close(); }
+
+  setRecordingContext(key: string | undefined, pending = false): void {
+    if (this.disposed || (!this.recordingContextEstablished && pending)) return;
+    if (this.recordingContextEstablished && this.recordingContextKey !== key) this.recording.contextChanged();
+    this.recordingContextKey = key;
+    this.recordingContextEstablished = true;
+  }
 
   open(): boolean {
     if (this.disposed) return false;
@@ -179,6 +200,8 @@ export class ScenePresentation {
     if (!this.options.beforeOpen()) return false;
     this.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.openState = true;
+    this.recordSlot.prepend(this.recordHost);
+    this.recordHost.classList.remove('sp-record-workbench');
     this.recording.setActive(true);
     this.root.hidden = false;
     document.body.classList.add('scene-presentation-open');
@@ -195,6 +218,8 @@ export class ScenePresentation {
     this.closeFallDemo();
     this.openState = false;
     this.recording.setActive(false);
+    this.recordHost.classList.add('sp-record-workbench');
+    this.container.append(this.recordHost);
     this.root.hidden = true;
     document.body.classList.remove('scene-presentation-open');
     this.updateClockTimer();
@@ -205,7 +230,8 @@ export class ScenePresentation {
 
   setSnapshot(snapshot: ScenePresentationSnapshot): void {
     if (this.disposed) return;
-    if (this.snapshot.contextKey !== snapshot.contextKey) { this.recording.reset(); this.closeFallDemo(); }
+    this.setRecordingContext(snapshot.contextKey, snapshot.recordingContextPending);
+    if (this.snapshot.contextKey !== snapshot.contextKey) this.closeFallDemo();
     const selected = this.fallDemo.selectedItemId;
     if (selected) {
       const item = snapshot.items.find(item => item.id === selected);
@@ -300,6 +326,7 @@ export class ScenePresentation {
     if (this.disposed) return;
     this.close(false); this.disposed = true;
     this.recording.dispose();
+    this.recordHost.remove();
     this.fallDemo.dispose();
     this.effects.dispose();
     for (const release of this.listeners.splice(0)) release();
