@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
-  Cartesian2, Cartesian3, Cartographic, ClassificationType, Color, HeightReference, JulianDate,
-  Matrix3, Matrix4, ScreenSpaceEventType, Transforms,
+  Cartesian2, Cartesian3, Cartographic, ClassificationType, Color, HeightReference, HorizontalOrigin, JulianDate,
+  Matrix3, Matrix4, ScreenSpaceEventType, Transforms, VerticalOrigin,
   type CustomDataSource, type Entity, type ScreenSpaceEventHandler, type Viewer,
 } from 'cesium';
 import { RailSafetyScene, simplifyRailSafetyDisplayRing, wrapRailSafetyAlarmText, type RailSafetySceneContext, type RailSafetySceneOptions } from './railSafetyScene.ts';
@@ -241,6 +241,60 @@ test('independent surface and style changes preserve assessment geometry, result
     assert.ok(entity(envelopeId).polyline!.material!.getValue(time).color.red > 0.9, 'a one-pixel line retains its category color');
     const snapshot = f.scene.getSnapshot(); snapshot.display.guards.opacity = 0.7;
     assert.equal(f.scene.getSnapshot().display.guards.opacity, 1, 'snapshot preferences are an independent copy');
+  } finally { f.scene.dispose(); }
+});
+
+test('clamped farthest markers reset alarm billboard dimensions and offsets, then restore the absolute point', async () => {
+  const selected: unknown[] = [];
+  const f = fixture({ onSelect: (...args) => selected.push(args) });
+  const id = 'rail-safety:machine:crane:farthest', time = JulianDate.now();
+  const marker = () => f.source().entities.getById(id)!;
+  const settings = structuredClone(DEFAULT_RAIL_SAFETY_DISPLAY);
+  function verifyClamped(reference: HeightReference) {
+    const { point, billboard, label } = marker();
+    assert.equal(point!.show!.getValue(time), false, 'only the fixed-size billboard is drawn');
+    assert.equal(point!.heightReference!.getValue(time), reference);
+    assert.equal(billboard!.heightReference!.getValue(time), reference);
+    assert.equal(billboard!.width!.getValue(time), 11);
+    assert.equal(billboard!.height!.getValue(time), 11);
+    assert.equal(billboard!.scale!.getValue(time), 1);
+    assert.equal(billboard!.horizontalOrigin!.getValue(time), HorizontalOrigin.CENTER);
+    assert.equal(billboard!.verticalOrigin!.getValue(time), VerticalOrigin.CENTER);
+    assert.deepEqual(billboard!.pixelOffset!.getValue(time), Cartesian2.ZERO);
+    assert.equal(billboard!.disableDepthTestDistance!.getValue(time), 0);
+    assert.equal(billboard!.color!.getValue(time).toCssHexString(), settings.colors.envelope);
+    const image = decodeURIComponent(billboard!.image!.getValue(time));
+    assert.match(image, /r="5.5" fill="black"/);
+    assert.match(image, /r="4.5" fill="white"/);
+    assert.equal(label!.heightReference!.getValue(time), reference);
+    assert.equal(label!.disableDepthTestDistance!.getValue(time), Infinity);
+  }
+  try {
+    f.scene.setContext(context([
+      record('config', { schemaVersion: 1, kind: 'machine', resourceId: 'crane', selectedLimitIds: ['near'] }),
+      record('near', { schemaVersion: 1, kind: 'limit', polygon: square() }),
+    ]));
+    await settled(f.scene);
+    const original = marker(), position = original.position!.getValue(time);
+    verifyClamped(HeightReference.CLAMP_TO_GROUND);
+    settings.envelopes.surface = 'terrain'; settings.colors.envelope = '#135724';
+    f.scene.setDisplay(settings);
+    verifyClamped(HeightReference.CLAMP_TO_TERRAIN);
+    settings.envelopes.surface = 'absolute'; f.scene.setDisplay(settings);
+    assert.equal(marker(), original);
+    assert.equal(marker().billboard, undefined);
+    assert.equal(marker().point!.show!.getValue(time), true);
+    assert.equal(marker().point!.heightReference!.getValue(time), HeightReference.NONE);
+    assert.equal(marker().point!.pixelSize!.getValue(time), 9);
+    assert.equal(marker().point!.color!.getValue(time).toCssHexString(), settings.colors.envelope);
+    assert.deepEqual(marker().position!.getValue(time), position);
+    settings.envelopes.surface = 'model'; f.scene.setDisplay(settings);
+    f.scene.setObjectVisibility('envelope', 'crane', false);
+    assert.equal(marker(), undefined);
+    f.scene.setObjectVisibility('envelope', 'crane', true);
+    verifyClamped(HeightReference.CLAMP_TO_GROUND);
+    f.clickEntity(id);
+    assert.deepEqual(selected, [['machine', 'crane']]);
   } finally { f.scene.dispose(); }
 });
 

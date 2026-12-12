@@ -14,6 +14,7 @@ import {
 import { beginPickPlacement } from '../modelPlacement';
 import { PhotogrammetryEditor } from '../photogrammetryEditor';
 import { validatePhotogrammetryTransform } from '../photogrammetryTransform';
+import { readCcFolder } from './ccPlacement';
 import {
   GAUSSIAN_SPLAT_LIMITS,
   type GaussianSplatListResponse,
@@ -164,6 +165,9 @@ function computeCoreBoundingSphere(record: GaussianSplatRecord, tileset: Cesium3
 
 function formatRecordDetail(record: GaussianSplatRecord): string {
   const parts: string[] = [];
+  if (record.stats.georeferenced && record.sourceKind !== 'remote-tileset') {
+    parts.push(record.matrix ? '已配准 · 已调整' : '已按源坐标定位');
+  }
   if (record.stats.totalPoints > 0) {
     parts.push(`${(record.stats.totalPoints / 10_000).toFixed(1)} 万点`);
   }
@@ -192,6 +196,7 @@ export class GaussianSplatsController {
   private readonly poseEditorHost: HTMLElement;
   private readonly poseEditor: PhotogrammetryEditor;
   private selectedFile: File | null = null;
+  private ccMatrix?: number[];
   private busy = false;
   private picking: AbortController | null = null;
   private pickRelease: (() => void) | null = null;
@@ -345,17 +350,14 @@ export class GaussianSplatsController {
     this.scopeKey = key;
     this.clearScope();
     this.scope = new AbortController();
-    this.selectedFile = null;
+    this.setFile(null);
     this.q<HTMLInputElement>('file').value = '';
+    this.q<HTMLInputElement>('ccFolder').value = '';
     for (const field of ['localPath', 'remoteUrl', 'lon', 'lat', 'height', 'scale']) {
       const input = this.q<HTMLInputElement>(field); input.value = input.defaultValue;
     }
     for (const field of ['shDegree', 'upAxis', 'placement']) this.q<HTMLSelectElement>(field).selectedIndex = 0;
     this.q('customGeoFields').classList.add('hidden');
-    const zone = this.q<HTMLElement>('dropzone');
-    zone.classList.remove('selected', 'dragging');
-    zone.querySelector('strong')!.textContent = '选择或拖入 3DGS 文件';
-    zone.querySelector('small')!.textContent = '支持 3DGS .glb、.spz、.ply、.splat';
     this.setBusy(false);
     this.setStatus(!context ? '需要当前完整工程的模型查看权限。'
       : context.canEdit ? '可导入高斯模型，个人显隐仅影响当前账号。' : '当前账号可查看模型并设置个人显隐。');
@@ -743,6 +745,11 @@ export class GaussianSplatsController {
       <div class="gs-panel">
         <details class="gs-card" data-gs="fileSection" open>
           <summary>导入高斯泼溅文件（自动切片）</summary>
+          <div class="gs-actions">
+            <input type="file" data-gs="ccFolder" webkitdirectory multiple hidden />
+            <button type="button" class="secondary" data-gs="ccBtn">选择 CC 成果目录（自动定位）</button>
+          </div>
+          <small class="gs-status">请选择包含 tileset.json 和 0 文件夹的目录。仅上传引用的 GLB 和定位矩阵。</small>
           <div class="gs-dropzone" data-gs="dropzone">
             <input type="file" data-gs="file" accept=".glb,.spz,.ply,.splat" hidden />
             <strong>选择或拖入 3DGS 文件</strong>
@@ -757,7 +764,7 @@ export class GaussianSplatsController {
                 <option value="0">0 阶（仅基础色/最快）</option>
               </select>
             </label>
-            <label>坐标朝向
+            <label data-gs="axisFields">坐标朝向
               <select data-gs="upAxis">
                 <option value="source" selected>保持源文件朝向</option>
                 <option value="z-up">Z 轴朝上</option>
@@ -766,7 +773,7 @@ export class GaussianSplatsController {
               </select>
             </label>
           </div>
-          <label>初始放置方式
+          <label data-gs="placementFields">初始放置方式
             <select data-gs="placement">
               <option value="mapPick" selected>在场景中点选放置位置（推荐）</option>
               <option value="customGeo">自定义经纬度与高程</option>
@@ -790,7 +797,7 @@ export class GaussianSplatsController {
           <label>本机 3DGS 文件或 tileset.json 目录路径
             <input type="text" data-gs="localPath" placeholder="例如 D:\\3DGS\\tileset目录 或 D:\\3DGS\\0.glb" />
           </label>
-          <p class="gs-status">提示：若 0.glb 同目录有配套 tileset.json，用本机路径导入可自动保留原始测绘地理坐标并自动安全切片。</p>
+          <p class="gs-status">CC 可填写成果目录、tileset.json 或 0\\0.glb 的完整路径。自动核对同目录及上一级的配套文件，使用源坐标和朝向。</p>
           <div class="gs-actions">
             <button type="button" class="secondary" data-gs="localBtn">直接读取本机路径并加载</button>
           </div>
@@ -836,9 +843,30 @@ export class GaussianSplatsController {
     this.q('localSection').hidden = !context?.canImportLocal;
     this.q<HTMLButtonElement>('refresh').disabled = busy || !context;
     this.q('cancelImport').hidden = !busy || !this.importing;
-    for (const role of ['uploadBtn', 'localBtn', 'remoteBtn', 'shDegree', 'upAxis', 'placement', 'lon', 'lat', 'height', 'scale', 'localPath', 'remoteUrl']) {
+    for (const role of ['uploadBtn', 'ccBtn', 'localBtn', 'remoteBtn', 'shDegree', 'upAxis', 'placement', 'lon', 'lat', 'height', 'scale', 'localPath', 'remoteUrl']) {
       this.q<HTMLInputElement>(role).disabled = busy || !context?.canEdit || (role.startsWith('local') && !context.canImportLocal);
     }
+  }
+
+  private setFile(file: File | null, matrix?: number[]): void {
+    this.selectedFile = file;
+    this.ccMatrix = matrix;
+    const zone = this.q<HTMLElement>('dropzone');
+    zone.classList.remove('dragging');
+    zone.classList.toggle('selected', !!file);
+    zone.querySelector('strong')!.textContent = file?.webkitRelativePath || file?.name || '选择或拖入 3DGS 文件';
+    const note = matrix ? '使用 CC 原始地理坐标和朝向' : /\.glb$/i.test(file?.name ?? '')
+      ? '单文件无法读取外部定位信息。CC 模型请选择上方成果目录。' : '已选择，点击下方按钮切片并加载';
+    zone.querySelector('small')!.textContent = file
+      ? `${(file.size / 1024 / 1024).toFixed(2)} MB · ${note}` : '支持 3DGS .glb、.spz、.ply、.splat';
+    this.showPlacementFields();
+    if (file) this.setStatus(`已选择 ${file.name}（${(file.size / 1024 / 1024).toFixed(1)} MB）`);
+  }
+
+  private showPlacementFields(): void {
+    // Local paths share the regular file controls. A pending CC folder must not hide them.
+    const ccOnly = !!this.ccMatrix && !(this.access()?.canImportLocal && this.q<HTMLDetailsElement>('urlSection').open);
+    for (const name of ['axisFields', 'placementFields', 'customGeoFields']) this.q(name).hidden = ccOnly;
   }
 
   private bindEvents(): void {
@@ -849,12 +877,28 @@ export class GaussianSplatsController {
 
     const assignFile = (file: File) => {
       if (this.busy || !this.access()?.canEdit) return;
-      this.selectedFile = file;
-      dropzone.classList.add('selected');
-      dropzone.querySelector('strong')!.textContent = file.name;
-      dropzone.querySelector('small')!.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · 已选择，点击下方按钮自动安全切片并加载`;
-      this.setStatus(`已选择 ${file.name}（${(file.size / 1024 / 1024).toFixed(1)} MB）`);
+      this.setFile(file);
     };
+
+    const ccFolder = this.q<HTMLInputElement>('ccFolder');
+    this.q('urlSection').addEventListener('toggle', () => this.showPlacementFields(), { signal });
+    this.q('ccBtn').addEventListener('click', () => { if (!this.busy) ccFolder.click(); }, { signal });
+    ccFolder.addEventListener('change', async () => {
+      const files = Array.from(ccFolder.files ?? []);
+      ccFolder.value = '';
+      if (!files.length || this.busy || !this.access()?.canEdit) return;
+      const scope = this.scope.signal;
+      this.setFile(null);
+      this.setBusy(true);
+      try {
+        const pair = await readCcFolder(files);
+        if (!scope.aborted && this.access()?.canEdit) this.setFile(pair.file, pair.matrix);
+      } catch (error) {
+        if (!scope.aborted) this.setStatus(errorMessage(error), true);
+      } finally {
+        if (!scope.aborted) this.setBusy(false);
+      }
+    }, { signal });
 
     dropzone.addEventListener('click', () => { if (!this.busy) fileInput.click(); }, { signal });
     fileInput.addEventListener('change', () => {
@@ -991,9 +1035,10 @@ export class GaussianSplatsController {
     if (kind === 'file' && !file) { this.options.toast('请先选择 3DGS .glb、.spz、.ply 或 .splat 文件', true); return; }
     if (kind === 'local' && !path) { this.options.toast('请填写本机 3DGS 文件或 tileset.json 目录的完整路径', true); return; }
     if (kind === 'remote' && !url) { this.options.toast('请填写网络 3DGS tileset.json 地址', true); return; }
-    const placementMode = this.q<HTMLSelectElement>('placement').value as GaussianSplatPlacementMode;
+    const cc = kind === 'file' ? this.ccMatrix : undefined;
+    const placementMode = cc ? 'native' : this.q<HTMLSelectElement>('placement').value as GaussianSplatPlacementMode;
     const shDegree = this.q<HTMLSelectElement>('shDegree').value;
-    const upAxis = this.q<HTMLSelectElement>('upAxis').value as GaussianSplatUpAxis;
+    const upAxis = cc ? 'source' : this.q<HTMLSelectElement>('upAxis').value as GaussianSplatUpAxis;
     const signal = this.scope.signal, owner = this.importing = new AbortController();
     const version = ++this.mutations;
     this.setBusy(true);
@@ -1017,7 +1062,8 @@ export class GaussianSplatsController {
       if (kind !== 'remote') stageTimer = setTimeout(showStage, 1000);
       const result = await this.request<{ record: GaussianSplatRecord; warning?: string }>(endpoint, {
         method: 'POST', signal: owner.signal,
-        headers: { 'Content-Type': kind === 'file' ? 'application/octet-stream' : 'application/json' },
+        headers: { 'Content-Type': kind === 'file' ? 'application/octet-stream' : 'application/json',
+          ...(cc ? { 'X-Cesium-CC-Transform': JSON.stringify(cc) } : {}) },
         body: kind === 'file' ? file! : JSON.stringify(kind === 'local' ? { path, shDegree, upAxis, placementMode } : { url }),
       });
       signal.throwIfAborted(); owner.signal.throwIfAborted();

@@ -1,6 +1,6 @@
 import {
   Cartesian2, Cartesian3, Cartographic, ClassificationType, Color, CustomDataSource, EllipsoidTerrainProvider,
-  Entity, type EntityCollection, HeadingPitchRange, HeadingPitchRoll, HeightReference, LabelStyle, Math as CesiumMath, Matrix4,
+  Entity, type EntityCollection, HeadingPitchRange, HeadingPitchRoll, HeightReference, HorizontalOrigin, LabelStyle, Math as CesiumMath, Matrix4,
   PolygonHierarchy, PolylineOutlineMaterialProperty, ScreenSpaceEventHandler, ScreenSpaceEventType,
   Transforms, VerticalOrigin, type Viewer,
 } from 'cesium';
@@ -71,6 +71,9 @@ const PURPLE = Color.fromCssColorString('#c78bff');
 const ORANGE = Color.fromCssColorString('#ffae39');
 const RED = Color.fromCssColorString('#ff3c50');
 const GREEN = Color.fromCssColorString('#45e99b');
+// Billboard tint colours the 9px white centre while leaving the 1px black outline intact.
+const farthestPointImage = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11"><circle cx="5.5" cy="5.5" r="5.5" fill="black"/><circle cx="5.5" cy="5.5" r="4.5" fill="white"/></svg>');
 const clone = <T>(value: T): T => structuredClone(value);
 const signatureOf = (text: string): string => {
   let hash = 2166136261;
@@ -851,13 +854,19 @@ export class RailSafetyScene {
   }
 
   private label(id: string, name: string, position: RailSafetyPosition, color: Color, kind: 'machine' | 'guard' | 'limit', owner: string,
-    options: { point?: boolean; lift?: number; alwaysReadable?: boolean; pixelOffset?: number; surface?: RailSafetyAreaDisplay['surface']; textColor?: Color } = {}): void {
+    options: { point?: boolean | 'farthest'; lift?: number; alwaysReadable?: boolean; pixelOffset?: number; surface?: RailSafetyAreaDisplay['surface']; textColor?: Color } = {}): void {
     if (!positionValid(position)) return;
     const fontReady = this.ensureLabelFont(name);
     const heightReference = options.surface === 'model' ? HeightReference.CLAMP_TO_GROUND
       : options.surface === 'terrain' ? HeightReference.CLAMP_TO_TERRAIN : HeightReference.NONE;
+    // Cesium's clamped PointVisualizer can reuse an alarm billboard without resetting its size or offset.
+    const clampedProjection = options.point === 'farthest' && heightReference !== HeightReference.NONE;
     this.add({ id, name, position: world(position, options.lift ?? 0.16),
-      point: options.point === false ? undefined : { pixelSize: 9, color, outlineColor: Color.BLACK, outlineWidth: 1, disableDepthTestDistance: 0, heightReference },
+      point: options.point === false ? undefined : { show: options.point === 'farthest' ? !clampedProjection : undefined,
+        pixelSize: 9, color, outlineColor: Color.BLACK, outlineWidth: 1, disableDepthTestDistance: 0, heightReference },
+      billboard: clampedProjection ? { image: farthestPointImage, color, width: 11, height: 11, scale: 1,
+        horizontalOrigin: HorizontalOrigin.CENTER, verticalOrigin: VerticalOrigin.CENTER, pixelOffset: Cartesian2.ZERO,
+        disableDepthTestDistance: 0, heightReference } : undefined,
       // Render immediately with the system font; refreshing with a different font key avoids Cesium's cached fallback glyphs.
       label: { text: name, font: fontReady ? '13px "Noto Sans SC", "Microsoft YaHei", sans-serif' : '13px "Microsoft YaHei", sans-serif',
         fillColor: options.textColor ?? Color.WHITE, outlineColor: Color.BLACK,
@@ -1018,7 +1027,7 @@ export class RailSafetyScene {
         if (farthest) {
           const point = unprojectLocalToWgs84(farthest, envelope.origin);
           this.label(`${PREFIX}machine:${resourceId}:farthest`, `扫掠最远投影 ${envelope.maxDistanceMeters.toFixed(2)} m`, point, colors.envelope, 'machine', resourceId,
-            { surface: display.surface, alwaysReadable: true });
+            { point: 'farthest', surface: display.surface, alwaysReadable: true });
           const origin = { ...envelope.origin, height: envelope.origin.height ?? 0 };
           this.add({ id: `${PREFIX}machine:${resourceId}:radius`, name: '站位至最远几何落点',
             polyline: this.areaLine([world(origin, 0.08), world(point, 0.08)], colors.envelope, display),

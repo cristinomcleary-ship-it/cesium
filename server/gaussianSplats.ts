@@ -257,21 +257,48 @@ function collectTilesetGlbRefs(node: unknown, parentTransform: Mat4, out: Tilese
 }
 
 async function detectCompanionTransform(glbPath: string): Promise<Mat4 | undefined> {
-  const folder = dirname(glbPath);
-  const glbName = basename(glbPath).toLowerCase();
-  const candidate = join(folder, 'tileset.json');
-  try {
-    const doc = JSON.parse(await readFile(candidate, 'utf8')) as { root?: unknown };
-    if (!doc?.root) return undefined;
+  // CC writes tileset.json next to the "0" directory, not next to "0/0.glb".
+  // Never borrow the transform of another tile just because its basename matches.
+  const actual = await realpath(glbPath);
+  const folder = dirname(actual);
+  for (const root of new Set([folder, dirname(folder)])) {
+    const candidate = join(root, 'tileset.json');
+    let doc: { root?: unknown };
+    try {
+      const info = await lstat(candidate);
+      if (!info.isFile() || info.size > 16 * 1024 * 1024) continue;
+      doc = JSON.parse((await readFile(candidate, 'utf8')).replace(/^\uFEFF/, ''));
+    } catch { continue; }
+    if (!doc?.root) continue;
     const refs: TilesetGlbRef[] = [];
     collectTilesetGlbRefs(doc.root, IDENTITY_MAT4, refs);
-    const matched = refs.find(ref => basename(relativeTilePath(ref.uri) ?? '').toLowerCase() === glbName);
-    if (matched) return matched.transform;
-    const rootTransform = asMat4((doc.root as { transform?: unknown }).transform);
-    return rootTransform;
-  } catch {
-    return undefined;
+    const matches = refs.filter(ref => {
+      const path = relativeTilePath(ref.uri);
+      if (!path || isAbsolute(path) || path.split(/[\\/]/).includes('..')) return false;
+      const target = resolve(root, path);
+      return inside(root, target) && relative(actual, target) === '';
+    });
+    if (matches.length > 1) throw new HttpBoundaryError(400, '该 GLB 对应多个放置位置，请直接加载配套的 tileset.json。');
+    if (matches.length === 1) return matches[0].transform;
   }
+  return undefined;
+}
+
+function uploadedCcTransform(header: string | string[] | undefined, extension: string): Mat4 | undefined {
+  if (header === undefined) return undefined;
+  const invalid = new HttpBoundaryError(400, 'CC 地理配准矩阵无效，请核对 tileset.json 与 GLB 是否配套。');
+  if (extension !== 'glb' || typeof header !== 'string' || header.length > 1024) throw invalid;
+  let matrix: Mat4 | undefined;
+  try { matrix = asMat4(JSON.parse(header)); } catch { throw invalid; }
+  if (!matrix || !isEarthTransform(matrix)) throw invalid;
+  return matrix;
+}
+
+function isEarthTransform(m: Mat4): boolean {
+  const determinant = m[0]*(m[5]*m[10]-m[9]*m[6]) - m[4]*(m[1]*m[10]-m[9]*m[2]) + m[8]*(m[1]*m[6]-m[5]*m[2]);
+  return m[3] === 0 && m[7] === 0 && m[11] === 0 && m[15] === 1
+    && Number.isFinite(determinant) && Math.abs(determinant) > 1e-12
+    && likelyEarthCentered(Math.hypot(m[12], m[13], m[14]));
 }
 
 async function inspectGlbHeader(source: string): Promise<number> {
@@ -477,12 +504,16 @@ export function createGaussianSplatsMiddleware(options: Options) {
     await mkdir(datasetDir);
     try {
       stage = 'tiling';
+      // The CC node matrix contains a translation as well as the glTF up-axis rotation.
+      // Replacing it with a bare axis preset moves every splat relative to the surveyed origin.
+      const upAxis = params.extension === 'glb' && params.rootTransform && isEarthTransform(params.rootTransform)
+        ? 'source' : params.upAxis;
       const stats = await tileInWorker(params.source, params.extension, params.bytes, {
         outputDir: datasetDir,
         maxShDegree: params.shDegree,
         maxPointsPerTile: params.maxPoints,
         maxTileWasmBytes: GAUSSIAN_SPLAT_LIMITS.maxTileWasmBytes,
-        upAxis: params.upAxis,
+        upAxis,
         rootTransform: params.rootTransform,
         preserveNative: params.placementMode === 'native',
       }, params.signal, options.tileTimeoutMs);
@@ -496,7 +527,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
         tilesetUrl: `/__gaussian-splats/files/${id}/tileset.json`,
         visible: true,
         placementMode: stats.georeferenced ? 'native' : params.placementMode ?? 'mapPick',
-        upAxis: params.upAxis,
+        upAxis,
         maximumScreenSpaceError: GAUSSIAN_SPLAT_LIMITS.defaultSse,
         transform: normalizeTransform(params.transform, defaultGaussianSplatTransform()),
         stats: { ...stats, sourceBytes: params.bytes },
@@ -622,6 +653,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
         const shDegree = parseOptionalShDegree(url.searchParams.get('shDegree'));
         const upAxis = parseUpAxis(url.searchParams.get('upAxis'));
         const maxPoints = parseMaxPoints(url.searchParams.get('maxPoints'));
+        const rootTransform = uploadedCcTransform(request.headers['x-cesium-cc-transform'], extension);
 
         const tempDir = join(root, '.tmp');
         const tempFile = join(tempDir, `${randomUUID()}.${extension}`);
@@ -635,6 +667,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
             placementMode: parsePlacementMode(url.searchParams.get('placementMode'), 'mapPick'),
             originalName,
             extension,
+            rootTransform,
             shDegree,
             upAxis,
             maxPoints,
@@ -700,7 +733,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
             return privateJson(response, 200, {
               ok: true,
               record,
-              warning: companionTransform && record.stats.georeferenced ? '已自动读取同目录 tileset.json 的地理配准矩阵，原位精准加载。' : undefined,
+              warning: companionTransform && record.stats.georeferenced ? '已按配套 tileset.json 的地理坐标和 GLB 原始朝向定位。' : undefined,
             });
           } finally {
             stage = 'idle';
