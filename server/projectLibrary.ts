@@ -6,7 +6,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { LibraryRecord, LibrarySettings, SceneView } from "../src/projectLibrary";
-import { managementActor, managementResourceReadable } from "./management/actorContext.ts";
+import { managementActor, managementResourceReadable, readLibraryMetadata, revalidateManagementActor } from "./management/actorContext.ts";
 
 type TilesLocation = { root: string; entry: string; aggregate?: unknown } | { error: string };
 type Options = { storageRoot?: string; resolveTiles?: (path: string) => TilesLocation; removeOwnedDirectory?: (path: string) => Promise<void> };
@@ -21,13 +21,16 @@ function inside(root: string, path: string) {
   return rel !== "" && !rel.startsWith(".." + "/") && !rel.startsWith("..\\") && rel !== ".." && !isAbsolute(rel);
 }
 async function exists(path: string) { try { await stat(path); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } }
-async function atomicJson(path: string, value: unknown) {
+async function atomicJson(path: string, value: unknown, beforeCommit?: () => void) {
   await mkdir(dirname(path), { recursive: true });
   const temp = path + "." + randomUUID() + ".pending";
-  const handle = await open(temp, "wx");
-  try { await handle.writeFile(JSON.stringify(value, null, 2), "utf8"); await handle.sync(); }
-  finally { await handle.close(); }
-  try { await rename(temp, path); } catch (error) { await rm(temp, { force: true }); throw error; }
+  try {
+    const handle = await open(temp, "wx");
+    try { await handle.writeFile(JSON.stringify(value, null, 2), "utf8"); await handle.sync(); }
+    finally { await handle.close(); }
+    beforeCommit?.();
+    await rename(temp, path);
+  } catch (error) { await rm(temp, { force: true }).catch(() => undefined); throw error; }
 }
 async function bodyJson(request: IncomingMessage) {
   let size = 0; const chunks: Buffer[] = [];
@@ -53,6 +56,38 @@ function validateRecord(value: unknown, id: string): LibraryRecord {
   }
   return r;
 }
+function storedRecord(value: unknown, id: string): LibraryRecord {
+  const record = validateRecord(value, id);
+  const validTime = (time: unknown) => typeof time === "string" && Number.isFinite(Date.parse(time));
+  if (!validTime(record.createdAt) || (record.updatedAt !== undefined && !validTime(record.updatedAt)))
+    throw new HttpError(422, "资料时间无效，原文件已保留");
+  if (record.revision !== undefined && (!Number.isSafeInteger(record.revision) || record.revision < 1))
+    throw new HttpError(422, "资料修订号无效，原文件已保留");
+  return { ...record, updatedAt: record.updatedAt ?? record.createdAt, revision: record.revision ?? 1 };
+}
+function nextRevision(record: LibraryRecord, req?: IncomingMessage): number {
+  const current = record.revision ?? 1, expected = req?.headers["if-match"];
+  if (expected !== undefined && expected !== '"' + current + '"')
+    throw new HttpError(412, "其他窗口已更新资料，当前草稿保留，请重新载入最新版本。", "REVISION_CONFLICT");
+  if (!Number.isSafeInteger(current + 1)) throw new HttpError(409, "资料修订已达上限，原文件已保留");
+  return current + 1;
+}
+function commitCheck(req: IncomingMessage, permission: "read" | "admin", kind?: LibraryRecord["kind"]): () => void {
+  const initial = managementActor(req);
+  const expected = req.headers["x-cesium-expected-actor"];
+  if (initial && expected !== undefined && encodeURIComponent(initial.id) !== expected)
+    throw new HttpError(403, "当前登录账号已变化，未保存旧窗口的更改。");
+  return () => {
+    if (!initial) return;
+    try {
+      const actor = revalidateManagementActor(req);
+      if (!actor) return; // Standalone hosts without a session callback retain their own access policy.
+      if (initial.id === actor.id && actor.taskIds === undefined && actor.permissions.includes(permission) &&
+          (!kind || managementResourceReadable(actor, kind))) return;
+    } catch { /* An expired login also invalidates this pending write. */ }
+    throw new HttpError(403, "会话或资料权限已变化，请重新登录后核验。");
+  };
+}
 function safeFile(root: string, encoded: string) {
   let decoded: string;
   try { decoded = decodeURIComponent(encoded); } catch { throw new HttpError(400, "文件路径编码无效"); }
@@ -68,6 +103,7 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
   const recordsRoot = join(root, "records");
   const tombstones = join(root, "deleted");
   const queues = new Map<string, Promise<unknown>>();
+  const viewSequences = new Map<string, number>();
   const removeOwnedDirectory = options.removeOwnedDirectory ?? (path => rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
   const conversionMarker = "conversion-source.json";
   const cleanedDeletions = new Set<string>();
@@ -87,7 +123,7 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
     // Reuse the authenticated server-owned tombstone metadata even after physical cleanup succeeds.
     // Older tombstones without a recorded kind never authorize browser video-cache deletion.
     if (marker.kind === "Drone Video") deletedVideos.add(id);
-    if (marker.cleanedAt) { cleanedDeletions.add(id); return; }
+    if (marker.cleanedAt || process.env.CESIUM_ACCEPTANCE_READONLY_LIBRARY === "1") { cleanedDeletions.add(id); return; }
     await serialCache(async () => {
       const jobId = marker.jobId ?? await sourceJob(id);
       if (typeof jobId === "string" && validId.test(jobId)) {
@@ -139,21 +175,46 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
     recordRoot(id);
     if (await exists(join(tombstones, id + ".json"))) throw new HttpError(410, "这份资料已删除，不能被旧页面重新保存");
   }
-  async function readRecord(id: string) {
+  async function readRecord(id: string, request?: IncomingMessage) {
     await active(id);
-    try { return validateRecord(JSON.parse(await readFile(join(recordRoot(id), "record.json"), "utf8")), id); }
+    const path = join(recordRoot(id), "record.json");
+    try {
+      const raw = request ? await readLibraryMetadata(request, path) : JSON.parse(await readFile(path, "utf8"));
+      return storedRecord(raw, id);
+    }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new HttpError(404, "资料不存在"); throw e; }
   }
+  async function validateOverlayFiles(record: LibraryRecord, video: LibrarySettings["video"], replacingPos = false) {
+    type Metadata = Record<string, { name: string; size: number; lastModified: number }>;
+    const before = record.settings.video?.fileMetadata as Metadata | undefined;
+    const after = video?.fileMetadata as Metadata | undefined;
+    const conflict = () => new HttpError(409, "录像或定位附件与当前方案不一致，草稿保留，请重新打开方案。", "ATTACHMENT_CONFLICT");
+    if (video?.mode !== "cc-overlay") throw conflict();
+    // /pos validates its own new bytes. A regular PATCH may never silently switch attachments,
+    // even when the request came from an older window that did not send If-Match.
+    if (!replacingPos && (before?.pos?.name !== after?.pos?.name || before?.pos?.size !== after?.pos?.size ||
+        before?.pos?.lastModified !== after?.pos?.lastModified || (after?.pos && !record.files.pos))) throw conflict();
+    const prefix = "/__library/files/" + record.id + "/";
+    for (const [slot, file] of Object.entries(record.files)) {
+      if (replacingPos && slot === "pos") continue;
+      const metadata = after?.[slot];
+      if (!metadata && !before?.[slot]) continue; // Older imports may lack file metadata.
+      if (metadata?.name !== file.name) throw conflict();
+      const info = await stat(safeFile(recordRoot(record.id), file.url.slice(prefix.length))).catch(() => undefined);
+      if (!info?.isFile() || metadata.size !== info.size) throw conflict();
+    }
+  }
   async function list() {
-    await mkdir(recordsRoot, { recursive: true });
+    if (process.env.CESIUM_ACCEPTANCE_READONLY_LIBRARY !== "1") await mkdir(recordsRoot, { recursive: true });
     const records: LibraryRecord[] = []; const problems: Array<{ id: string; error: string; deleted?: boolean; kind?: string; name?: string }> = [];
     const deletedVideoIds = await recoverDeleted(problems);
     for (const entry of await readdir(recordsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || !validId.test(entry.name)) continue;
-      if (await exists(join(tombstones, entry.name + ".json"))) continue;
-      if (!await exists(join(recordsRoot, entry.name, "record.json"))) continue; // interrupted, uncommitted import
       try { records.push(await readRecord(entry.name)); }
-      catch { problems.push({ id: entry.name, error: "资料索引无法读取，原文件仍保留，请检查 project-data" }); }
+      catch (error) {
+        if (error instanceof HttpError && [404, 410].includes(error.status)) continue; // uncommitted or deleted
+        problems.push({ id: entry.name, error: "资料 " + entry.name + " 索引无法读取，原文件仍保留，请检查 project-data" });
+      }
     }
     let view: SceneView | undefined;
     try { view = await normalizeView(JSON.parse(await readFile(join(root, "view.json"), "utf8")) as SceneView); }
@@ -161,34 +222,43 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
     records.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     return { records, problems, view, deletedVideoIds };
   }
-  async function save(id: string, value: unknown) {
+  async function save(id: string, value: unknown, req?: IncomingMessage) {
     return serial(id, async () => {
       await active(id);
       const path = join(recordRoot(id), "record.json");
       if (await exists(path)) throw new HttpError(409, "资料编号已存在，请更新已有资料");
       const record = validateRecord(value, id);
+      const check = req && commitCheck(req, "admin", record.kind);
       for (const file of Object.values(record.files)) {
         const path = safeFile(recordRoot(id), file.url.slice(("/__library/files/" + id + "/").length));
         if (!await exists(path)) throw new HttpError(400, "文件尚未保存完成");
       }
       const now = new Date().toISOString();
-      record.createdAt = now; record.updatedAt = now;
-      await atomicJson(path, record); return record;
+      record.createdAt = now; record.updatedAt = now; record.revision = 1;
+      await atomicJson(path, record, check); return record;
     });
   }
-  async function patch(id: string, value: Record<string, unknown>) {
+  async function patch(id: string, value: Record<string, unknown>, req?: IncomingMessage) {
     return serial(id, async () => {
       const record = await readRecord(id);
+      const check = req && commitCheck(req, "admin", record.kind);
+      record.revision = nextRevision(record, req);
       if ("visible" in value) {
         if (typeof value.visible !== "boolean") throw new HttpError(400, "显示状态无效");
         record.visible = value.visible;
       }
-      if ("settings" in value) record.settings = { ...record.settings, ...settingsValue(value.settings) };
+      if ("settings" in value) {
+        const changes = settingsValue(value.settings);
+        if ("video" in changes && record.kind === "Drone Video" && record.settings.video?.mode === "cc-overlay")
+          await validateOverlayFiles(record, changes.video);
+        record.settings = settingsValue({ ...record.settings, ...changes });
+      }
       record.updatedAt = new Date().toISOString();
-      await atomicJson(join(recordRoot(id), "record.json"), record); return record;
+      await atomicJson(join(recordRoot(id), "record.json"), record, check); return record;
     });
   }
-  async function remove(id: string) {
+  async function remove(id: string, req?: IncomingMessage) {
+    const check = req && commitCheck(req, "admin");
     return serial(id, async () => {
       const dir = recordRoot(id);
       if (!inside(root, dir)) throw new HttpError(400, "删除路径越界");
@@ -196,13 +266,14 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
       const marker = join(tombstones, id + ".json");
       if (!await exists(marker)) {
         let metadata: { kind?: string; name?: string } = {}; try { metadata = await readRecord(id); } catch { /* Uncommitted or corrupt imports may also be removed. */ }
-        await atomicJson(marker, { deletedAt: new Date().toISOString(), jobId: await sourceJob(id), kind: metadata.kind, name: metadata.name });
-      }
+        await atomicJson(marker, { deletedAt: new Date().toISOString(), jobId: await sourceJob(id), kind: metadata.kind, name: metadata.name }, check);
+      } else check?.();
       try { await cleanDeleted(id); }
       catch { throw new HttpError(503, "资料已从项目删除，但本地文件清理未完成，请重试删除或重新打开项目", "FILE_DELETE_PENDING", true); }
     });
   }
   async function upload(id: string, slot: string, name: string, request: IncomingMessage) {
+    const check = commitCheck(request, "admin");
     return serial(id, async () => {
       await active(id);
       if (!validSlot.test(slot)) throw new HttpError(400, "文件槽位无效");
@@ -217,15 +288,17 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
         size += chunk.length;
         callback(size > maxFileBytes ? new HttpError(413, "单个上传文件不能超过 16GB") : null, chunk);
       } });
-      try { await pipeline(request, limit, createWriteStream(temp, { flags: "wx" })); await rename(temp, output); }
+      try { await pipeline(request, limit, createWriteStream(temp, { flags: "wx" })); check(); await rename(temp, output); }
       catch (error) { await rm(temp, { force: true }); throw error; }
       return { name, url: "/__library/files/" + id + "/" + slot + "/" + encodeURIComponent(cleanName) };
     });
   }
   async function appendVideoPos(id: string, request: IncomingMessage) {
+    const check = commitCheck(request, "admin", "Drone Video");
     return serial(id, async () => {
       const record = await readRecord(id);
       if (record.kind !== "Drone Video" || record.settings.video?.mode !== "cc-overlay") throw new HttpError(400, "POS 附件仅用于已保存的 CC 融合方案");
+      const revision = nextRevision(record, request);
       const contentType = request.headers["content-type"] ?? "";
       if (!contentType.startsWith("multipart/form-data;")) throw new HttpError(400, "POS 保存请求格式无效");
       const chunks: Buffer[] = []; let size = 0;
@@ -248,6 +321,7 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
       if (Object.keys(settings).length !== 1 || !video || typeof video !== "object" || Array.isArray(video) || video.mode !== "cc-overlay" || video.version !== 1) throw new HttpError(400, "融合方案参数无效");
       const metadata = (video.fileMetadata as Record<string, { name?: unknown; size?: unknown; lastModified?: unknown }> | undefined)?.pos;
       if (!metadata || metadata.name !== file.name || metadata.size !== file.size || typeof metadata.lastModified !== "number" || !Number.isFinite(metadata.lastModified) || metadata.lastModified < 0) throw new HttpError(400, "POS 文件信息与融合方案不一致");
+      await validateOverlayFiles(record, video, true);
       const dir = join(recordRoot(id), "pos");
       await mkdir(dir, { recursive: true });
       if (!inside(await realpath(recordRoot(id)), await realpath(dir))) throw new HttpError(400, "POS 附件路径无效");
@@ -258,10 +332,10 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
         try { await handle.writeFile(Buffer.from(await file.arrayBuffer())); await handle.sync(); }
         finally { await handle.close(); }
         await rename(temp, output);
-        const saved: LibraryRecord = { ...record, files: { ...record.files, pos: { name: file.name, url: "/__library/files/" + id + "/pos/" + encodeURIComponent(cleanName) } }, settings: { ...record.settings, ...settings }, updatedAt: new Date().toISOString() };
+        const saved: LibraryRecord = { ...record, revision, files: { ...record.files, pos: { name: file.name, url: "/__library/files/" + id + "/pos/" + encodeURIComponent(cleanName) } }, settings: { ...record.settings, ...settings }, updatedAt: new Date().toISOString() };
         // Publish the new pointer and its matching settings together. Previous
         // POS versions, video and XML remain immutable until the record is deleted.
-        await atomicJson(join(recordRoot(id), "record.json"), validateRecord(saved, id));
+        await atomicJson(join(recordRoot(id), "record.json"), validateRecord(saved, id), check);
         return saved;
       } catch (error) {
         await Promise.all([rm(temp, { force: true }), rm(output, { force: true })]);
@@ -269,7 +343,8 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
       }
     });
   }
-  async function copySource(id: string, value: Record<string, unknown>) {
+  async function copySource(id: string, value: Record<string, unknown>, request: IncomingMessage) {
+    const check = commitCheck(request, "admin", value.type === "tiles" ? "3D Tiles" : "Model");
     return serial(id, async () => {
       await active(id);
       const dir = recordRoot(id);
@@ -283,21 +358,29 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
         if (source === root || inside(source, root) || inside(root, source)) throw new HttpError(400, "请选择独立的倾斜摄影成果目录");
         const dest = join(dir, "tiles");
         const copied = join(dir, "copy-result.json");
-        if (await exists(copied)) return JSON.parse(await readFile(copied, "utf8")) as { name: string; url: string };
+        if (await exists(copied)) {
+          const result = JSON.parse(await readFile(copied, "utf8")) as { name: string; url: string };
+          check();
+          return result;
+        }
         // Copy to an uncommitted staging directory. Interrupted copies never become live datasets.
         const staging = join(dir, "tiles-" + randomUUID() + ".pending");
-        await cp(source, staging, { recursive: true, errorOnExist: true, force: false, filter: async (path) => {
-          if ((await lstat(path)).isSymbolicLink()) throw new HttpError(400, "成果含符号链接，请先整理为完整的本地成果目录");
-          return true;
-        } });
-        if (await exists(dest)) await rm(dest, { recursive: true, force: true }); // only an uncommitted copy of this record
-        await rename(staging, dest);
+        try {
+          await cp(source, staging, { recursive: true, errorOnExist: true, force: false, filter: async (path) => {
+            if ((await lstat(path)).isSymbolicLink()) throw new HttpError(400, "成果含符号链接，请先整理为完整的本地成果目录");
+            return true;
+          } });
+          check();
+          if (await exists(dest)) await rm(dest, { recursive: true, force: true }); // only an uncommitted copy of this record
+          check();
+          await rename(staging, dest);
+        } catch (error) { await rm(staging, { recursive: true, force: true }); throw error; }
         let entry = relative(found.root, found.entry).replaceAll("\\", "/");
         if (found.aggregate) { entry = "__aggregate__.json"; await atomicJson(join(dest, entry), found.aggregate); }
         const path = safeFile(dest, entry);
         if (!await exists(path)) throw new HttpError(400, "倾斜摄影入口未完整保存");
         const result = { name: entry, url: "/__library/files/" + id + "/tiles/" + entry.split("/").map(encodeURIComponent).join("/") };
-        await atomicJson(copied, result);
+        await atomicJson(copied, result, check);
         return result;
       }
       if (value.type === "model" && typeof value.url === "string") {
@@ -308,9 +391,15 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
         if (!inside(cache, await realpath(source))) throw new HttpError(400, "模型路径无效");
         const dest = join(dir, "data", "model.glb");
         await serialCache(async () => {
-          await mkdir(dirname(dest), { recursive: true }); await copyFile(source, dest);
+          await mkdir(dirname(dest), { recursive: true });
+          const staging = join(dirname(dest), randomUUID() + ".pending");
+          try {
+            await copyFile(source, staging);
+            check();
+            await rename(staging, dest);
+          } catch (error) { await rm(staging, { force: true }); throw error; }
           // This ownership marker is server-generated and cannot be supplied through record settings.
-          await atomicJson(join(dir, conversionMarker), { jobId: match[1] });
+          await atomicJson(join(dir, conversionMarker), { jobId: match[1] }, check);
         });
         return { name: "model.glb", url: "/__library/files/" + id + "/data/model.glb" };
       }
@@ -318,7 +407,7 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
     });
   }
   async function serve(id: string, encoded: string, req: IncomingMessage, res: ServerResponse) {
-    await readRecord(id); // only committed, non-deleted assets are served
+    await readRecord(id, req); // only committed, non-deleted assets are served
     const base = recordRoot(id); const path = safeFile(base, encoded);
     if (!inside(base, await realpath(path)) || path.endsWith("record.json") || path.endsWith(conversionMarker) || path.endsWith(".pending")) throw new HttpError(404, "资料文件不存在");
     const info = await stat(path);
@@ -368,13 +457,26 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
         return send(res, 200, { records, problems, view, deletedVideoIds });
       }
       if (url.pathname === "/__library/view" && method === "PUT") {
+        const check = commitCheck(req, "read");
+        const order = req.headers["x-cesium-view-order"];
+        const match = typeof order === "string" ? /^([a-zA-Z0-9_-]{1,80})\.([1-9]\d{0,15})$/.exec(order) : null;
+        if (order !== undefined && (!match || !Number.isSafeInteger(Number(match[2])))) throw new HttpError(400, "视角保存序号无效");
         const value = await bodyJson(req);
         for (const key of ["position", "direction", "up"]) {
           const numbers = value[key];
           if (!Array.isArray(numbers) || numbers.length !== 3 || !numbers.every(n => typeof n === "number" && Number.isFinite(n))) throw new HttpError(400, "视角参数无效");
         }
         if (!["street", "satellite", "none", "custom", "local"].includes(String(value.basemap))) throw new HttpError(400, "底图参数无效");
-        await serial("view", async () => atomicJson(join(root, "view.json"), await normalizeView(value as SceneView))); return send(res, 200, { ok: true });
+        await serial("view", async () => {
+          const key = match && JSON.stringify([managementActor(req)?.id, match[1]]), sequence = Number(match?.[2]);
+          if (key && sequence <= (viewSequences.get(key) ?? 0)) return;
+          await atomicJson(join(root, "view.json"), await normalizeView(value as SceneView), check);
+          if (key) {
+            viewSequences.delete(key); viewSequences.set(key, sequence);
+            if (viewSequences.size > 1024) viewSequences.delete(viewSequences.keys().next().value!);
+          }
+        });
+        return send(res, 200, { ok: true });
       }
       const file = url.pathname.match(/^\/__library\/files\/([^/]+)\/(.+)$/);
       if (file && ["GET", "HEAD"].includes(method)) return await serve(file[1], file[2], req, res);
@@ -383,15 +485,16 @@ export function createProjectLibrary(projectRoot: string, options: Options = {})
       const id = match[1]; recordRoot(id);
       if (match[3] && method === "POST") return send(res, 200, await upload(id, match[3], url.searchParams.get("name") ?? "data.bin", req));
       if (match[2] === "pos" && method === "POST") return send(res, 200, await appendVideoPos(id, req));
-      if (match[2] === "copy" && method === "POST") return send(res, 200, await copySource(id, await bodyJson(req)));
+      if (match[2] === "copy" && method === "POST") return send(res, 200, await copySource(id, await bodyJson(req), req));
       if (!match[2] && method === "GET") {
+        if (req.headers["x-cesium-expected-actor"] !== undefined) commitCheck(req, "read")();
         const record = await readRecord(id);
         if (!managementResourceReadable(managementActor(req), record.kind)) throw new HttpError(403, "当前账户没有此类资料权限");
         return send(res, 200, record);
       }
-      if (!match[2] && method === "PUT") return send(res, 200, await save(id, await bodyJson(req)));
-      if (!match[2] && method === "PATCH") return send(res, 200, await patch(id, await bodyJson(req)));
-      if (!match[2] && method === "DELETE") { await remove(id); return send(res, 200, { ok: true }); }
+      if (!match[2] && method === "PUT") return send(res, 200, await save(id, await bodyJson(req), req));
+      if (!match[2] && method === "PATCH") return send(res, 200, await patch(id, await bodyJson(req), req));
+      if (!match[2] && method === "DELETE") { await remove(id, req); return send(res, 200, { ok: true }); }
       throw new HttpError(405, "不支持此操作");
     } catch (error) {
       send(res, error instanceof HttpError ? error.status : 500, { error: error instanceof Error ? error.message : "资料库读写失败，原资料保留", ...(error instanceof HttpError && error.code ? { code: error.code, deleted: error.deleted } : {}) });

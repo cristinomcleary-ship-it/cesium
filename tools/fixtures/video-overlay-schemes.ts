@@ -11,7 +11,7 @@ const imports: ImportRecord[] = ['model', 'cad', 'tiles'].map((id, index) => ({
 }));
 const viewer = {
   camera: {
-    moveEnd: { addEventListener() {} }, positionWC: { x: 1, y: 2, z: 3 },
+    moveStart: { addEventListener() {} }, moveEnd: { addEventListener() {} }, positionWC: { x: 1, y: 2, z: 3 },
     directionWC: { x: 0, y: 0, z: -1 }, upWC: { x: 0, y: 1, z: 0 },
   },
   scene: { requestRender() {} },

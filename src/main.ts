@@ -1,4 +1,5 @@
 import { TemporaryWorksPanel } from "./temporaryWorksPanel";
+import { previewNativeGlb } from "./nativeGlbPreview";
 import { temporaryWorksStore } from "./temporaryWorksStore";
 import { getTemporaryWorksClippingManager } from "./temporaryWorksGlbScene";
 import { SceneLibrary } from "./sceneLibrary";
@@ -127,7 +128,7 @@ let scenePresentationError: string | undefined;
 let presentationView: PresentationView | undefined;
 let pendingPresentationView: PresentationView | undefined;
 let presentationContext: string | undefined;
-let sceneRestoreFinished = false;
+let sceneModelsReady = false;
 let sceneDisplayReady = false, sceneDisplayFrame = 0;
 let sceneDisplayOverrides: Record<string, boolean> = Object.create(null);
 
@@ -337,6 +338,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             <small>GeoJSON · TopoJSON · CZML · KML · KMZ</small>
           </div>
           <button class="primary" id="loadGis">加载 GIS 数据</button>
+          <button type="button" id="cancelGis" hidden>取消 GIS 加载</button>
         </section>
         ${videoModelOverlayPanelHtml}
         <div hidden style="display:none" aria-hidden="true">${videoArFusionPanelHtml.replace('data-panel="videoar"', 'data-panel="legacyvideoar"')}</div>
@@ -792,7 +794,6 @@ videoArFusion.onShowProjectionModels = () => {
   const models = imports.filter(item => item.kind === "3D Tiles");
   for (const item of models) if (!item.visible) setImportVisibility(item, true, { silent: true, deferRender: true });
   renderLayers(); viewer.scene.requestRender();
-  void gaussianSplats?.synchronize();
   return models.length;
 };
 
@@ -801,7 +802,7 @@ function updateModelTools(item: EditableModel | null, mode: EditMode, editing = 
   $("#modelRotationControls").hidden = mode !== "rotate";
   document.querySelectorAll<HTMLButtonElement>("[data-edit-mode]").forEach((button) => button.classList.toggle("active", button.dataset.editMode === mode));
   if (!item || videoModelOverlay?.active) return;
-  if (transformChanged) {
+  if (transformChanged && canEditModel()) {
     videoArFusion.invalidateProjection("model-transform-changed");
     projectLibrary?.queueUpdate(item.id, { settings: {
       matrix: Matrix4.toArray(item.model.modelMatrix), scale: item.model.scale,
@@ -821,7 +822,7 @@ const modelEditor = new ModelEditor(viewer, updateModelTools);
 const modelAppearancePanel = new ModelAppearancePanel(document.body, {
   onChange: (id, settings) => {
     const item = imports.find(candidate => candidate.id === id && candidate.kind === "Model");
-    if (!item || !isImportAllowed(item) || videoModelOverlay?.active || (item.resource as Model).isDestroyed()) {
+    if (!item || !canEditModel() || !isImportAllowed(item) || videoModelOverlay?.active || (item.resource as Model).isDestroyed()) {
       modelAppearancePanel.close(); throw new Error("模型当前不可编辑，请返回场景后重新选择");
     }
     applyModelAppearance(item.resource as Model, settings);
@@ -848,6 +849,7 @@ videoModelOverlay = new VideoModelOverlay(viewer, {
     modelAppearancePanel.close();
     temporaryWorks?.close();
     for (const plan of temporaryWorks?.getDisplayItems() ?? []) temporaryWorks?.setPlanVisible(plan.id, false);
+    gaussianSplats?.setSuspended(true);
     videoArFusion.setPanelActive(false);
     videoArFusion.clear();
     viewer.camera.cancelFlight();
@@ -866,6 +868,7 @@ videoModelOverlay = new VideoModelOverlay(viewer, {
   },
   onExit: () => {
     resumeVideoOverlayInteractions?.(); resumeVideoOverlayInteractions = undefined;
+    if (typeof gaussianSplats !== 'undefined') gaussianSplats?.setSuspended(false);
     applySceneDisplay(sceneDisplayOverrides, sceneDisplayPanel?.labelsVisible ?? true);
     projectLibrary?.saveView();
     viewer.scene.requestRender();
@@ -893,7 +896,11 @@ projectLibrary = new SceneLibrary({
   },
   clearVideo: () => { videoModelOverlay!.clear(); videoArFusion.clear(); },
   shouldSaveView: () => !videoModelOverlay?.active,
+  getActorId: () => managementWorkspace?.ui.getSnapshot()?.session.userId,
+  getProjectId: () => managementWorkspace?.getWorkbenchSceneContext().projectId,
   canReadRecord: isLibraryRecordAllowed,
+  canEditRecord: record => isLibraryRecordAllowed(record) && (record.kind === 'Model' || record.kind === '3D Tiles'
+    ? canEditModel() : !!managementWorkspace?.ui.getSnapshot()?.session.permissions.includes('admin')),
   prepareStartup: async () => {
     const workspace = await ensureManagementWorkspace();
     await workspace.ready;
@@ -930,7 +937,6 @@ photogrammetryEditor = new PhotogrammetryEditor(viewer, document.body, {
     modelQualityTrackers.get(id)?.invalidateView();
     videoArFusion.invalidateProjection('photogrammetry-transform-changed');
     renderLayers(); viewer.scene.requestRender();
-  void gaussianSplats?.synchronize();
   },
   notify: toast,
 });
@@ -1171,7 +1177,11 @@ window.addEventListener("keydown", event => {
   if (modelEditor.isEditing) modelEditor.endEditing();
 });
 
+function canEditModel(): boolean {
+  return managementWorkspace?.canEditSceneLibraryModels() === true;
+}
 function beginModelEditing(item: ImportRecord): void {
+  if (!canEditModel()) { toast('当前账号只能查看工程模型，不能保存位置。', true); return; }
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) { toast('请等待摄影位置保存完成。', true); return; }
   surfaceEdits?.close();
   engineeringComponents?.close();
@@ -1182,7 +1192,7 @@ function beginModelEditing(item: ImportRecord): void {
 }
 
 function canEditPhotogrammetry(): boolean {
-  return isLibraryRecordAllowed({ kind: '3D Tiles' }) && (!managementWorkspace || managementWorkspace.canEditSceneLibraryModels());
+  return isLibraryRecordAllowed({ kind: '3D Tiles' }) && canEditModel();
 }
 
 function finishPhotogrammetryPreview(): boolean {
@@ -1207,6 +1217,7 @@ function beginPhotogrammetryEditing(item: ImportRecord): void {
 }
 
 function openModelAppearance(item: ImportRecord): void {
+  if (!canEditModel()) { toast('当前账号只能查看工程模型，不能保存外观。', true); return; }
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) { toast('请等待摄影位置保存完成。', true); return; }
   if (modelLoadBusy || videoModelOverlay?.active || !isImportAllowed(item) || item.kind !== "Model") return;
   if (!isImportDisplayed(item)) { toast("请先显示模型，再调整外观", true); return; }
@@ -1235,10 +1246,11 @@ function renderLayers() {
 
 function renderLayerDirectory() {
   const root = $("#layers");
-  const pending = cadLoads.values();
-  if (!imports.length && !pending.length) { root.className = "layers-empty"; root.textContent = "尚未加载工程数据"; return; }
+  const accessible = imports.filter(isImportAllowed);
+  const pending = isLibraryRecordAllowed({ kind: 'CAD' }) ? cadLoads.values() : [];
+  if (!accessible.length && !pending.length) { root.className = "layers-empty"; root.textContent = "尚未加载工程数据"; return; }
   root.className = "layers-list";
-  root.innerHTML = imports.map((item) => `<div class="layer-row${item.visible ? "" : " layer-hidden"}" data-id="${item.id}" data-visible="${item.visible}"><span class="layer-badge">${item.kind === "CAD" ? "CAD" : item.kind === "GIS" ? "GIS" : item.kind === "Model" ? "MOD" : "3D"}</span><span class="layer-name"></span><button class="visibility" title="${item.visible ? "隐藏图层" : "显示图层"}" aria-label="${item.visible ? "隐藏图层" : "显示图层"}" aria-pressed="${item.visible}">${item.visible ? "◉" : "○"}</button><button class="fly" title="${item.visible ? "定位" : "请先显示图层"}" ${item.visible ? "" : "disabled"}>◎</button><button class="remove" title="移除">×</button></div>`).join("");
+  root.innerHTML = accessible.map((item) => `<div class="layer-row${item.visible ? "" : " layer-hidden"}" data-id="${item.id}" data-visible="${item.visible}"><span class="layer-badge">${item.kind === "CAD" ? "CAD" : item.kind === "GIS" ? "GIS" : item.kind === "Model" ? "MOD" : "3D"}</span><span class="layer-name"></span><button class="visibility" title="${item.visible ? "隐藏图层" : "显示图层"}" aria-label="${item.visible ? "隐藏图层" : "显示图层"}" aria-pressed="${item.visible}">${item.visible ? "◉" : "○"}</button><button class="fly" title="${item.visible ? "定位" : "请先显示图层"}" ${item.visible ? "" : "disabled"}>◎</button><button class="remove" title="移除">×</button></div>`).join("");
   root.querySelectorAll<HTMLElement>(".layer-row").forEach((row) => {
     const item = imports.find((candidate) => candidate.id === row.dataset.id)!;
     const name = row.querySelector<HTMLElement>(".layer-name")!;
@@ -1259,9 +1271,9 @@ function renderLayerDirectory() {
     if (item.kind === "Model") {
       const actions = document.createElement("div"); actions.className = "layer-model-actions";
       const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "调整位置";
-      edit.disabled = !item.visible; edit.addEventListener("click", () => beginModelEditing(item));
+      edit.disabled = !item.visible || !canEditModel(); edit.addEventListener("click", () => beginModelEditing(item));
       const appearance = document.createElement("button"); appearance.type = "button"; appearance.textContent = "外观";
-      appearance.disabled = !item.visible; appearance.addEventListener("click", () => openModelAppearance(item));
+      appearance.disabled = !item.visible || !canEditModel(); appearance.addEventListener("click", () => openModelAppearance(item));
       actions.append(edit, appearance); row.append(actions);
     }
     const removeButton = row.querySelector<HTMLButtonElement>(".remove")!;
@@ -1288,7 +1300,7 @@ function renderLayerDirectory() {
 async function deleteImportedResource(item: ImportRecord): Promise<boolean> {
   if (photogrammetryEditor?.activeId === item.id && photogrammetryEditor.busy) throw new Error('摄影位置正在保存，请完成后再删除。');
   if (!isImportAllowed(item)) throw new Error('当前账号无法访问此资源');
-  if (projectLibrary?.owns(item.id)) return projectLibrary.delete(item.id);
+  if (projectLibrary?.owns(item.id)) return projectLibrary.delete(item.id, true, { throwOnFailure: true });
   if (!imports.includes(item)) return true;
   if (!window.confirm(`删除场景对象“${item.name}”？\n此对象尚无已保存资料；电脑上最初选择的导入文件不受影响。`)) return false;
   const finishDeletion = sceneDisplayPanel?.prepareItemDeletion(`layer:${item.id}`);
@@ -1303,7 +1315,7 @@ function setImportVisibility(item: ImportRecord, visible: boolean, options: { si
   if (!visible && photogrammetryEditor?.activeId === item.id && !photogrammetryEditor.cancel()) { toast('摄影位置正在保存，请完成后再隐藏。', true); return; }
   item.visible = visible;
   sceneDisplayPanel?.setVisibility([`layer:${item.id}`], visible);
-  projectLibrary?.queueUpdate(item.id, { visible });
+  if (managementWorkspace?.ui.getSnapshot()?.session.permissions.includes('admin')) projectLibrary?.queueUpdate(item.id, { visible });
   if (videoModelOverlay?.active) {
     // Map display preferences are retained; the fusion selection owns live visibility.
     videoModelOverlay.refreshResources();
@@ -1661,7 +1673,7 @@ temporaryWorks = new TemporaryWorksPanel({
     const tileset = item.resource as Cesium3DTileset;
     return !tileset.isDestroyed() && tileset.show ? [{ id: item.id, name: item.name, tileset }] : [];
   }),
-  canEdit: () => Boolean(managementWorkspace?.getWorkbenchMachineryState().canEdit
+  canEdit: () => Boolean(managementWorkspace?.getWorkbenchSceneContext().canEdit
     && managementWorkspace.getWorkbenchLayerAccess().files),
   beginInteractionSession: () => {
     const drawing = document.querySelector<HTMLButtonElement>("#markupCancelDrawing");
@@ -1690,7 +1702,7 @@ try {
   undergroundPipelines = new UndergroundPipelinesController({
     viewer, root: $('[data-panel="underground-pipelines"]'),
     getContext: () => {
-      const state = managementWorkspace?.getWorkbenchMachineryState(), access = managementWorkspace?.getWorkbenchLayerAccess();
+      const state = managementWorkspace?.getWorkbenchSceneContext(), access = managementWorkspace?.getWorkbenchLayerAccess();
       return state?.canView && access?.models && access.files && state.projectId && state.actorId
         ? { projectId: state.projectId, actorId: state.actorId, canEdit: state.canEdit } : null;
     },
@@ -1733,10 +1745,13 @@ try {
   gaussianSplats = new GaussianSplatsController({
     viewer,
     root: $('[data-panel="gaussian-splats"]'),
-    canAccess: () => {
-      const access = managementWorkspace?.getWorkbenchLayerAccess();
-      return !access || access.models;
+    getContext: () => managementWorkspace?.getGaussianSplatContext() ?? null,
+    getOverrides: () => {
+      syncSceneDisplay();
+      return sceneDisplayPanel?.getOverrides() ?? {};
     },
+    prepareRemoval: id => sceneDisplayPanel?.prepareItemDeletion(`gaussian-splat:${id}`),
+    reserveCamera: reserveImportCamera,
     beginInteractionSession: () => {
       if (modelLoadBusy || modelPlacementPending || modelPlacementSaving || modelEditor.isEditing || photogrammetryEditor?.isOpen
         || engineeringComponents?.isPicking || document.body.classList.contains('workbench-machinery-open') || videoModelOverlay?.active)
@@ -1782,7 +1797,7 @@ try {
   surfaceEdits = new SurfaceEditController({
     viewer, root: $("#surfaceEditPanel"),
     getContext: () => {
-      const state = managementWorkspace?.getWorkbenchMachineryState();
+      const state = managementWorkspace?.getWorkbenchSceneContext();
       return state?.canView && managementWorkspace?.getWorkbenchLayerAccess().files && state.projectId
         ? JSON.stringify([state.projectId, state.actorId ?? null]) : null;
     },
@@ -1791,7 +1806,7 @@ try {
       const tileset = item.resource as Cesium3DTileset;
       return !tileset.isDestroyed() && tileset.show ? [{ id: item.id, name: item.name, tileset }] : [];
     }),
-    canEdit: () => Boolean(managementWorkspace?.getWorkbenchMachineryState().canEdit && managementWorkspace.getWorkbenchLayerAccess().files),
+    canEdit: () => Boolean(managementWorkspace?.getWorkbenchSceneContext().canEdit && managementWorkspace.getWorkbenchLayerAccess().files),
     beginInteractionSession: () => {
       if (document.body.classList.contains('workbench-machinery-open')) throw new Error('请先完成或关闭施工机械编辑，再绘制地表范围。');
       const drawing = document.querySelector<HTMLButtonElement>("#markupCancelDrawing");
@@ -1834,7 +1849,7 @@ try {
     effect: 'projection',
     viewer,
     getContext: () => {
-      const state = managementWorkspace?.getWorkbenchMachineryState();
+      const state = managementWorkspace?.getWorkbenchSceneContext();
       return state?.canView && state.projectId && managementWorkspace?.getWorkbenchLayerAccess().models
         ? { projectId: state.projectId, actorId: state.actorId } : null;
     },
@@ -1862,7 +1877,7 @@ try {
     viewer,
     modelContact: contact,
     getContext: () => {
-      const state = managementWorkspace?.getWorkbenchMachineryState();
+      const state = managementWorkspace?.getWorkbenchSceneContext();
       return state?.canView && state.projectId && managementWorkspace?.getWorkbenchLayerAccess().models
         ? { projectId: state.projectId, actorId: state.actorId } : null;
     },
@@ -2776,6 +2791,7 @@ async function pickModelLocation(model: Model, controller: AbortController): Pro
 $("#cancelModelPlacement").addEventListener("click", () => modelLoadController?.abort());
 $("#applyModelTransform").addEventListener("click", () => {
   if (modelLoadBusy) return;
+  if (!canEditModel()) return toast("当前账号没有模型编辑权限", true);
   const values = ["East", "North", "Up", "Heading"].map(key => {
     const text = value(`#modelEdit${key}`).trim();
     return text === "" ? NaN : Number(text);
@@ -2789,6 +2805,8 @@ $("#locateEditingModel").addEventListener("click", () => {
 });
 $("#relocateModel").addEventListener("click", async () => {
   if (modelLoadBusy) return;
+  if (!canEditModel()) return toast("当前账号没有模型编辑权限", true);
+  const context = getPhotogrammetryContextKey();
   const selected = modelEditor.getSelected();
   if (!selected || selected.model.isDestroyed()) return;
   const controller = new AbortController();
@@ -2803,7 +2821,7 @@ $("#relocateModel").addEventListener("click", async () => {
       modelPlacementBounds.set(selected.id, bounds);
     }
     const target = await pickModelLocation(selected.model, controller);
-    if (controller.signal.aborted || selected.model.isDestroyed()) throw new DOMException("放置已取消", "AbortError");
+    if (controller.signal.aborted || selected.model.isDestroyed() || !canEditModel() || context !== getPhotogrammetryContextKey()) throw new DOMException("放置已取消", "AbortError");
     const matrix = createAnchoredModelMatrix(selected.model, target, 0, bounds);
     const oldCenter = Matrix4.multiplyByPoint(Matrix4.inverse(selected.model.modelMatrix, new Matrix4()), selected.model.boundingSphere.center, new Cartesian3());
     const center = Matrix4.multiplyByPoint(matrix, oldCenter, new Cartesian3());
@@ -2843,13 +2861,18 @@ $("#modelCentralMeridian").addEventListener("input", updateModelZoneNumber);
 $("#modelZoneWidth").addEventListener("change", updateModelZoneNumber);
 
 $("#loadModel").addEventListener("click", async () => {
-  await projectLibrary?.catalogueReady;
+  try { await Promise.all([projectLibrary?.catalogueReady, readyForCameraAccount()]); }
+  catch { return toast("未能确认工程和账号，请稍后重试", true); }
   if (modelLoadBusy) return;
+  if (!canEditModel()) return toast("当前账号没有模型导入权限", true);
+  const context = getPhotogrammetryContextKey();
   if (!selectedModelFile) return toast("请先选择 DWG、RVT、SKP 或 GLB 文件", true);
   const extension = selectedModelFile.name.split(".").pop()?.toLowerCase() ?? "";
   if (!["dwg", "rvt", "skp", "glb"].includes(extension)) return toast("仅支持 DWG、RVT、SKP 和 GLB", true);
   const sourceFile=selectedModelFile;
   const selectedPlacement=value("#modelPlacement");
+  let canLocate = reserveImportCamera();
+  let previewUrl: string | undefined;
   const controller = new AbortController();
   let stagedModel: Model | undefined;
   modelLoadController = controller;
@@ -2875,13 +2898,19 @@ $("#loadModel").addEventListener("click", async () => {
     if (controller.signal.aborted) throw new DOMException("模型任务已取消", "AbortError");
     setStatus(extension === "glb" ? "正在加载三维模型…" : `正在转换 ${extension.toUpperCase()}…`);
     updateModelLoadUi(extension === "glb" ? "正在校验并加载 GLB…" : `正在上传并转换 ${extension.toUpperCase()}；可随时取消。`);
-    const response = await fetch(`/__models/import?extension=${encodeURIComponent(extension)}&name=${encodeURIComponent(sourceFile.name)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: sourceFile,
-      signal: controller.signal,
-    });
-    const result = await response.json().catch(() => ({ ok: false, error: `模型服务返回了无法识别的结果（HTTP ${response.status}）` })) as { ok: boolean; url?: string; converted?: boolean; error?: string; warnings?: string[] };
+    let result: { ok: boolean; url?: string; converted?: boolean; error?: string; warnings?: string[] };
+    if (extension === "glb") {
+      previewUrl = await previewNativeGlb(sourceFile, controller.signal);
+      result = { ok: true, url: previewUrl, converted: false };
+    } else {
+      const response = await fetch(`/__models/import?extension=${encodeURIComponent(extension)}&name=${encodeURIComponent(sourceFile.name)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: sourceFile,
+        signal: controller.signal,
+      });
+      result = await response.json().catch(() => ({ ok: false, error: `模型服务返回了无法识别的结果（HTTP ${response.status}）` }));
+    }
     if (!result.ok || !result.url) throw new Error(result.error || "模型转换失败");
     if (controller.signal.aborted) throw new DOMException("模型任务已取消", "AbortError");
     const placement = selectedPlacement;
@@ -2914,10 +2943,12 @@ $("#loadModel").addEventListener("click", async () => {
     catch (error) { throw error; }
     if(placement==="mapPick") {
       const target=await pickModelLocation(model,controller);
+      canLocate = reserveImportCamera();
       model.modelMatrix=createAnchoredModelMatrix(model,target,0,bounds);
       viewer.scene.requestRender();
     }
     if(controller.signal.aborted)throw new DOMException("模型任务已取消","AbortError");
+    if (context !== getPhotogrammetryContextKey() || !canEditModel()) throw new Error("工程或账号权限已变化，请重新导入。");
     modelPlacementSaving=true;updateModelLoadUi("位置已选定，正在保存模型和放置位置…");
     try {
       await projectLibrary!.save(id, sourceFile.name, "Model", {
@@ -2925,11 +2956,12 @@ $("#loadModel").addEventListener("click", async () => {
       }, { source: { name: sourceFile.name, blob: sourceFile } },
       extension === "glb" ? undefined : { type: "model", url: result.url });
     } catch (error) { throw error; }
+    if (context !== getPhotogrammetryContextKey() || !canEditModel()) throw new Error("已保存到原工程，账号切换后已停止加载。");
     stagedModel=undefined;
     modelPlacementBounds.set(id,bounds);
     addImport(sourceFile.name, "Model", model, id);
     modelEditor.add(id, sourceFile.name, model);
-    viewer.camera.flyToBoundingSphere(model.boundingSphere, { duration: 1.5 });
+    if (canLocate()) viewer.camera.flyToBoundingSphere(model.boundingSphere, { duration: 1.5 });
     const warnings = Array.isArray(result.warnings) ? result.warnings.filter(item => typeof item === "string").join("；") : "";
     updateModelLoadUi(`${sourceFile.name} 已放置并保存；需要修改时，请在场景显示中点击“调整位置”。${warnings ? ` 转换提示：${warnings}` : ""}`);
     toast(result.converted ? `${extension.toUpperCase()} 已转换并放置，位置已锁定` : "模型已加载，点击“调整位置”后可编辑");
@@ -2946,6 +2978,7 @@ $("#loadModel").addEventListener("click", async () => {
     toast(message, !cancelled);
   }
   finally {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     if (modelLoadController === controller) modelLoadController = null;
     if(stagedModel&&!stagedModel.isDestroyed())viewer.scene.primitives.remove(stagedModel);
     modelPlacementPending=false;modelPlacementSaving=false;
@@ -2959,6 +2992,21 @@ $("#loadModel").addEventListener("click", async () => {
 
 // Capture before older modules' tab handlers: neither module may discard the other's draft.
 let workbenchNavigationGeneration = 0;
+let importCameraRevision = 0;
+const abandonImportCamera = () => { ++importCameraRevision; };
+const stopImportCameraMove = viewer.camera.moveStart.addEventListener(abandonImportCamera);
+const importGestures = new AbortController();
+for (const event of ['pointerdown', 'wheel', 'keydown']) {
+  viewer.canvas.addEventListener(event, abandonImportCamera, { passive: true, signal: importGestures.signal });
+}
+onPageDispose(() => { stopImportCameraMove(); importGestures.abort(); abandonImportCamera(); });
+/** An import can finish in the background but cannot take back a newer camera. */
+function reserveImportCamera(): () => boolean {
+  const revision = ++importCameraRevision, navigation = workbenchNavigationGeneration, context = getSceneLibraryContextKey();
+  return () => revision === importCameraRevision && navigation === workbenchNavigationGeneration
+    && !viewer.isDestroyed() && !scenePresentation?.isOpen && !managementWorkspace?.isOpen && !videoModelOverlay?.active
+    && viewer.scene.mode !== SceneMode.MORPHING && context === getSceneLibraryContextKey();
+}
 let requestedMachineryRecord: string | undefined;
 let requestedRailDisplayObject: {kind: string; id: string} | undefined;
 document.addEventListener('click', event => {
@@ -3106,6 +3154,7 @@ $("#loadCad").addEventListener("click", async () => {
   const controller = new AbortController();
   const load = cadLoads.begin(cadId, cadFile.name, true, controller);
   projectLibrary?.markSceneInteraction();
+  const canLocate = reserveImportCamera();
   const progress = (message: string) => { load.progress(message); setStatus(message); };
   cadLoadController = controller;
   cadLoadBusy = true;
@@ -3202,7 +3251,7 @@ $("#loadCad").addEventListener("click", async () => {
       representation, boundingSphere: cadBoundingSphere, visible: load.visible,
     }));
     committed = true;
-    if (cadBoundingSphere) viewer.camera.flyToBoundingSphere(cadBoundingSphere, { duration: 1.2 });
+    if (cadBoundingSphere && canLocate()) viewer.camera.flyToBoundingSphere(cadBoundingSphere, { duration: 1.2 });
     const skipped = imported.statistics.skippedEntities + imported.statistics.unknownEntities + runtimeSkipped;
     const hidden = imported.statistics.hiddenEntities ?? 0;
     const legacyNotice = lowerName.endsWith(".cadimport") && imported.version === 1
@@ -3357,7 +3406,7 @@ function normalizedTilesSource(url: string, assetId: number, localFolderPath?: s
   return `url:${url}`;
 }
 
-async function createAndLoadTileset(url: string, assetId: number, localFolderPath?: string, entry?: string) {
+async function createAndLoadTileset(url: string, assetId: number, canLocate: () => boolean, localFolderPath?: string, entry?: string) {
   if (!url && !assetId) throw new Error("请填写 tileset.json 地址或 ion Asset ID");
   if (assetId && !token) throw new Error("使用 ion Asset ID 前，请在 .env.local 中配置 VITE_CESIUM_ION_TOKEN");
   const sourceKey = normalizedTilesSource(url, assetId, localFolderPath);
@@ -3368,8 +3417,10 @@ async function createAndLoadTileset(url: string, assetId: number, localFolderPat
     const existingTileset = existing.resource as Cesium3DTileset;
     if (!existingTileset.isDestroyed()) {
       setImportVisibility(existing, true);
-      await viewer.zoomTo(existingTileset);
-      toast("该倾斜摄影已经加载，已为你定位到模型");
+      if (canLocate()) {
+        await viewer.zoomTo(existingTileset);
+        toast("该倾斜摄影已经加载，已为你定位到模型");
+      } else toast("该倾斜摄影已经加载，保留当前视角");
       return;
     }
     tilesetSourceIds.delete(sourceKey);
@@ -3415,7 +3466,7 @@ async function createAndLoadTileset(url: string, assetId: number, localFolderPat
     }, {}, localFolderPath ? { type: "tiles", path: localFolderPath } : undefined);
     addImport(label, "3D Tiles", tileset, importId);
     tilesetSourceIds.set(sourceKey, importId);
-    await viewer.zoomTo(tileset);
+    if (canLocate()) await viewer.zoomTo(tileset);
     toast("倾斜摄影模型已加载");
   } catch (error) {
     if (importId && tileset) disposeModelQuality(importId, tileset);
@@ -3431,23 +3482,25 @@ async function createAndLoadTileset(url: string, assetId: number, localFolderPat
 }
 
 $("#loadCcFolder").addEventListener("click", async () => {
-  await projectLibrary?.catalogueReady;
   const folderPath = value("#ccFolderPath").trim().replace(/^['\"]|['\"]$/g, "");
   if (!folderPath) return toast("请粘贴 CC 的 Data 文件夹或生产目录完整路径", true);
   if (tilesLoadBusy) return toast("倾斜摄影正在加载，请稍候");
   setTilesLoadBusy(true);
+  const canLocate = reserveImportCamera();
   try {
+    await projectLibrary?.catalogueReady;
     const result = await mountLocalTiles(folderPath);
-    await createAndLoadTileset(result.url, 0, folderPath, result.entry);
+    await createAndLoadTileset(result.url, 0, canLocate, folderPath, result.entry);
   } catch (error) { toast(error instanceof Error ? error.message : "CC 目录检测失败", true); }
   finally { setTilesLoadBusy(false); setStatus("Cesium 已就绪"); }
 });
 
 $("#loadTiles").addEventListener("click", async () => {
-  await projectLibrary?.catalogueReady;
   if (tilesLoadBusy) return toast("倾斜摄影正在加载，请稍候");
   setTilesLoadBusy(true);
+  const canLocate = reserveImportCamera();
   try {
+    await projectLibrary?.catalogueReady;
     let url = value("#tilesUrl").trim();
     const assetId = numeric("#ionAssetId");
     let folderPath: string | undefined;
@@ -3461,31 +3514,62 @@ $("#loadTiles").addEventListener("click", async () => {
       url = result.url;
       entry = result.entry;
     }
-    await createAndLoadTileset(url, assetId, folderPath, entry);
+    await createAndLoadTileset(url, assetId, canLocate, folderPath, entry);
   } catch (error) { toast(`加载失败：${error instanceof Error ? error.message : String(error)}`, true); }
   finally { setTilesLoadBusy(false); setStatus("Cesium 已就绪"); }
 });
 
+let gisImport: AbortController | undefined;
+const cancelGis = $<HTMLButtonElement>("#cancelGis");
+cancelGis.addEventListener('click', () => { gisImport?.abort(); cancelGis.disabled = true; });
 $("#loadGis").addEventListener("click", async () => {
-  await projectLibrary?.catalogueReady;
+  if (gisImport) return;
   if (!selectedGis) return toast("请先选择 GIS 文件", true);
   const gisFile = selectedGis;
   const extension = gisFile.name.split(".").pop()?.toLowerCase();
+  const owner = gisImport = new AbortController();
+  const loadButton = $<HTMLButtonElement>('#loadGis');
+  loadButton.disabled = true; cancelGis.hidden = false; cancelGis.disabled = false;
+  const canLocate = reserveImportCamera();
+  const context = getSceneLibraryContextKey();
+  let dataSource: GeoJsonDataSource | KmlDataSource | CzmlDataSource | undefined, published = false;
   try {
+    await projectLibrary?.catalogueReady;
+    owner.signal.throwIfAborted();
+    if (context !== getSceneLibraryContextKey()) throw new Error('项目或账号已变化，请重新选择 GIS 文件。');
     setStatus("正在读取 GIS 数据…");
-    let dataSource;
     if (extension === "kml" || extension === "kmz") dataSource = await KmlDataSource.load(gisFile, { camera: viewer.scene.camera, canvas: viewer.scene.canvas, clampToGround: true });
     else if (extension === "czml") dataSource = await CzmlDataSource.load(JSON.parse(await gisFile.text()));
     else dataSource = await GeoJsonDataSource.load(JSON.parse(await gisFile.text()), { clampToGround: true, stroke: Color.fromCssColorString("#f9d65c"), fill: Color.fromCssColorString("#f9d65c").withAlpha(0.25), strokeWidth: 3 });
+    owner.signal.throwIfAborted();
+    if (context !== getSceneLibraryContextKey()) throw new Error('项目或账号已变化，请重新选择 GIS 文件。');
+    // Saving is durable. Only the uncommitted parser result is cancellable.
+    cancelGis.hidden = true;
     const id = crypto.randomUUID();
     await projectLibrary!.save(id, gisFile.name, "GIS", {}, { source: { name: gisFile.name, blob: gisFile } });
+    if (context !== getSceneLibraryContextKey()) throw new Error('GIS 已保存，项目或账号已变化，请在原工程重新载入。');
+    dataSource.show = false;
     await viewer.dataSources.add(dataSource);
+    if (context !== getSceneLibraryContextKey()) throw new Error('GIS 已保存，账号变化后已取消场景加载。');
     const importId = addImport(gisFile.name, "GIS", dataSource, id);
+    published = true;
+    const item = imports.find(candidate => candidate.id === id);
+    if (item) applyImportDisplay(item);
     void cacheGisBoundingSphere(importId, dataSource);
-    await viewer.flyTo(dataSource);
+    if (canLocate() && item && isImportDisplayed(item)) await viewer.flyTo(dataSource);
     toast("GIS 数据已加载");
-  } catch (error) { toast(`GIS 加载失败：${error instanceof Error ? error.message : String(error)}`, true); }
-  finally { setStatus("Cesium 已就绪"); }
+  } catch (error) {
+    if (owner.signal.aborted) toast('已取消 GIS 加载');
+    else toast(`GIS 加载失败：${error instanceof Error ? error.message : String(error)}`, true);
+  } finally {
+    gisImport = undefined;
+    loadButton.disabled = false; cancelGis.hidden = true;
+    setStatus("Cesium 已就绪");
+    if (dataSource && !published) {
+      const candidate = dataSource as { destroy?: () => void; isDestroyed?: () => boolean };
+      if (!viewer.dataSources.remove(dataSource, true) && candidate.destroy && !candidate.isDestroyed?.()) candidate.destroy();
+    }
+  }
 });
 
 $("#clearAll").addEventListener("click", async () => {
@@ -3579,7 +3663,18 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
         onOpenFunctionCenter: id => functionCenters?.openCenter(id),
         panelHost: $("#workbenchEditorHost"), onDisplayManager: () => setWorkbenchDock("display"),
         onDisplayMount: host => { sceneDisplayPanel?.mount(host ?? $("#workbenchDisplayHost")); scheduleSceneDisplay(); },
-        onChange: renderWorkbenchMachinery,
+        onChange: () => {
+          const key = getPhotogrammetryContextKey();
+          if (workbenchModelEditScope !== key) {
+            if (workbenchModelEditScope !== undefined && !modelPlacementSaving) modelLoadController?.abort();
+            workbenchModelEditScope = key;
+            if (modelEditor.getSelected()) modelEditor.endEditing();
+            modelAppearancePanel.close();
+            renderLayerDirectory();
+          }
+          gaussianSplats?.syncContext();
+          renderWorkbenchMachinery();
+        },
         onPanelChange: setWorkbenchMachineryPanelOpen,
         canSelectSceneObject: () => !scenePresentation?.isOpen && !modelPlacementPending && !modelLoadBusy && !videoModelOverlay?.active && !photogrammetryEditor?.isOpen && !engineeringComponents?.isPicking && !undergroundPipelines?.isPicking
           && (document.querySelector<HTMLButtonElement>('#markupCancelDrawing')?.disabled ?? true),
@@ -3614,7 +3709,9 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
       void managementWorkspace.ready.then(() => {
         // Finishing the initial lookup also establishes the scope on a signed-out desktop.
         recordingContextPending = false;
+        gaussianSplats?.syncContext();
         scenePresentation?.setRecordingContext(getSceneLibraryContextKey());
+        focusPresentationView();
       });
       if (import.meta.env.DEV) Object.assign(window, { __managementWorkspace: managementWorkspace });
       return managementWorkspace;
@@ -3622,6 +3719,7 @@ async function ensureManagementWorkspace(): Promise<ManagementWorkspace> {
     return managementWorkspaceLoading;
 }
 
+let workbenchModelEditScope: string | undefined;
 let resumeWorkbenchMachineryInteractions: (() => void) | undefined;
 function setWorkbenchMachineryPanelOpen(open: boolean): void {
   if (open) setWorkbenchDock("editor");
@@ -3687,6 +3785,7 @@ function liveCameraAccess() {
 
 async function readyForCameraAccount(): Promise<void> {
   const workspace = await ensureManagementWorkspace();
+  await workspace.ready;
   if (!workspace.ui.getSnapshot()) await workspace.refreshMachineryContext();
 }
 
@@ -3707,9 +3806,12 @@ function clearPresentationView(): void {
   projectLibrary?.endPresentationCamera();
 }
 
+function presentationDataReady(view: PresentationView): boolean {
+  return scenePresentationReady && !recordingContextPending && (view !== 'overview' || sceneModelsReady);
+}
 function focusPresentationView(): void {
   const view = pendingPresentationView;
-  if (!view || !sceneRestoreFinished || !scenePresentation?.isOpen || viewer.scene.mode === SceneMode.MORPHING) return;
+  if (!view || !presentationDataReady(view) || !scenePresentation?.isOpen || viewer.scene.mode === SceneMode.MORPHING) return;
   if (presentationContext && presentationContext !== getSceneLibraryContextKey()) { clearPresentationView(); return; }
   presentationContext = getSceneLibraryContextKey();
   projectLibrary?.beginPresentationCamera();
@@ -3735,9 +3837,9 @@ function focusPresentationView(): void {
 function selectPresentationView(view: PresentationView): void {
   if (!scenePresentation?.isOpen) return;
   liveCameraDisplay?.close();
-  if (managementWorkspace?.getWorkbenchMachineryState().actorId) presentationContext = getSceneLibraryContextKey();
+  if (managementWorkspace?.getWorkbenchSceneContext().actorId) presentationContext = getSceneLibraryContextKey();
   pendingPresentationView = view;
-  if (!sceneRestoreFinished) {
+  if (!presentationDataReady(view)) {
     toast('正在恢复工程资料，完成后将切换到所选视角。');
     return;
   }
@@ -3811,7 +3913,7 @@ function scheduleSceneDisplay(): void {
   engineeringComponents?.synchronize();
   if (!sceneDisplayReady) return;
   // Release the old project's new effects immediately, before the display-list rAF.
-  const state = managementWorkspace?.getWorkbenchMachineryState();
+  const state = managementWorkspace?.getWorkbenchSceneContext();
   const files = managementWorkspace?.getWorkbenchLayerAccess().files;
   surfaceEdits?.setContext(state?.canView && files && state.projectId ? JSON.stringify([state.projectId, state.actorId ?? null]) : null, Boolean(state?.canEdit && files));
   undergroundPipelines?.synchronize();
@@ -3846,12 +3948,12 @@ function syncSceneDisplay(): void {
   for (const splat of gaussianSplats?.getDisplayItems() ?? []) {
     items.push({
       id: `gaussian-splat:${splat.id}`, name: splat.name, category: '高斯泼溅', detail: splat.detail,
-      visible: splat.visible, visibilityAvailable: splat.available,
-      locate: () => gaussianSplats?.locateRecord(splat.id),
+      visible: splat.visible, visibilityAvailable: true,
+      locate: splat.available ? () => gaussianSplats?.locateRecord(splat.id) : undefined,
       editLabel: '调整位置',
-      edit: () => { if (openExistingEditor('gaussian-splats')) gaussianSplats?.editRecord(splat.id); },
+      edit: splat.canEdit && splat.available ? () => { if (openExistingEditor('gaussian-splats')) gaussianSplats?.editRecord(splat.id); } : undefined,
       removalConfirmedByHost: true,
-      remove: () => gaussianSplats?.removeRecord(splat.id) ?? false,
+      remove: splat.canEdit ? () => gaussianSplats?.removeRecord(splat.id) ?? false : undefined,
     });
   }
   surfaceEdits?.setContext(state?.canView && access?.files && state.projectId ? JSON.stringify([state.projectId, state.actorId ?? null]) : null, Boolean(state?.canEdit && access?.files));
@@ -3895,20 +3997,23 @@ function syncSceneDisplay(): void {
       return deleted;
     },
     editLabel: layer.kind === 'Model' || layer.kind === '3D Tiles' ? '调整位置' : undefined,
-    appearance: layer.kind === 'Model' ? () => { if (openExistingEditor('models')) openModelAppearance(layer); } : undefined,
+    appearance: layer.kind === 'Model' && canEditModel() ? () => { if (openExistingEditor('models')) openModelAppearance(layer); } : undefined,
     occlusion: layer.kind === 'Model' && modelContactOcclusion ? () => modelContactOcclusion?.toggle(layer.id) : undefined,
     occlusionState: layer.kind === 'Model' ? modelContactOcclusion?.getState(layer.id) : undefined,
-    edit: layer.kind === 'Model' ? () => { if (openExistingEditor('models')) beginModelEditing(layer); }
+    edit: layer.kind === 'Model' && canEditModel() ? () => { if (openExistingEditor('models')) beginModelEditing(layer); }
       : layer.kind === '3D Tiles' && canEditPhotogrammetry() ? () => { if (openExistingEditor('tiles')) beginPhotogrammetryEditing(layer); } : undefined });
   if (isLibraryRecordAllowed({ kind: 'CAD' })) for (const load of cadLoads.values()) items.push({
     id: `layer:${load.id}`, name: load.name, category: 'CAD 图纸', visible: load.visible,
     detail: load.status, cancel: load.signal.aborted ? undefined : async () => { cadLoads.get(load.id)?.cancel(); await load.settled; },
   });
-  for (const { record, machinery } of state?.resources ?? []) items.push({ ...managementWorkspace?.getDisplayObjectRemoval('machine', record.id), removalDescription: managementWorkspace?.getDisplayObjectRemoval('machine', record.id)?.detail, id: `machine:${record.id}`, name: record.name, category: '施工机械', visible: machinery?.visible !== false, visibilityAvailable: !!machinery,
-    detail: `${machinery ? `已布置 · ${{ crane: '吊机', pile: '桩机', excavator: '挖机' }[machinery.assetId]}` : record.machinery ? '配置待检查，请重新保存机械参数' : '尚未布置，请配置并保存位置与尺寸'} · 识别号：${record.equipmentCode || '待补充'}`,
-    locate: machinery ? async () => { await managementWorkspace?.locateWorkbenchMachinery(record.id); } : undefined,
-    startFallDemo: machinery ? onChange => managementWorkspace?.startPresentationFallDemo(record.id, onChange) : undefined,
-    edit: async () => { if (managementWorkspace?.isOpen) { await managementWorkspace.editFieldObject('machine', record.id); return; } requestedMachineryRecord = record.id; document.querySelector<HTMLButtonElement>('.tab[data-tab="machinery"]')?.click(); } });
+  for (const { record, machinery } of state?.resources ?? []) {
+    const removal = managementWorkspace?.getDisplayObjectRemoval('machine', record.id);
+    items.push({ ...removal, removalDescription: removal?.detail, id: `machine:${record.id}`, name: record.name, category: '施工机械', visible: machinery?.visible !== false, visibilityAvailable: !!machinery,
+      detail: `${machinery ? `已布置 · ${{ crane: '吊机', pile: '桩机', excavator: '挖机' }[machinery.assetId]}` : record.machinery ? '配置待检查，请重新保存机械参数' : '尚未布置，请配置并保存位置与尺寸'} · 识别号：${record.equipmentCode || '待补充'}`,
+      locate: machinery ? async () => { await managementWorkspace?.locateWorkbenchMachinery(record.id); } : undefined,
+      startFallDemo: machinery ? onChange => managementWorkspace?.startPresentationFallDemo(record.id, onChange) : undefined,
+      edit: async () => { if (managementWorkspace?.isOpen) { await managementWorkspace.editFieldObject('machine', record.id); return; } requestedMachineryRecord = record.id; document.querySelector<HTMLButtonElement>('.tab[data-tab="machinery"]')?.click(); } });
+  }
   const categories: Record<string,string> = { personnel: '防护人员', responsibility: '防护责任区', workArea: '人员工作区', limit: '铁路安全限界', envelope: '机械倾覆范围', machineWorkRange: '机械工作范围', machineActivity: '机械活动范围', constructionZone: '施工分类区域' };
   for (const object of managementWorkspace?.getWorkbenchDisplayObjects() ?? []) items.push({ ...managementWorkspace?.getDisplayObjectRemoval(object.kind, object.id), id: object.key, name: object.name, category: categories[object.kind] ?? object.kind, visible: true,
     locate: async () => { await managementWorkspace?.locateRailDisplayObject(object.id); },
@@ -3948,7 +4053,7 @@ function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boo
     return;
   }
   for (const plan of undergroundPipelines?.getDisplayItems() ?? []) undergroundPipelines?.setPlanVisible(plan.id, overrides[`pipeline:${plan.id}`] ?? plan.visible);
-  if (typeof gaussianSplats !== 'undefined') for (const splat of gaussianSplats?.getDisplayItems() ?? []) gaussianSplats?.setRecordVisible(splat.id, overrides[`gaussian-splat:${splat.id}`] ?? splat.visible);
+  if (typeof gaussianSplats !== 'undefined') gaussianSplats?.applyVisibility(overrides);
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) surfaceEdits?.setPlanVisible(plan.id, overrides[`surface-edit:${plan.id}`] ?? plan.visible);
   applyPendingCadDisplay();
   for (const plan of temporaryWorks?.getDisplayItems() ?? []) {
@@ -3984,17 +4089,18 @@ function isLibraryRecordAllowed(record: Pick<LibraryRecord, "kind">): boolean {
   return record.kind === "Drone Video" ? access.media : record.kind === "CAD" || record.kind === "GIS" ? access.files : access.models;
 }
 function getSceneLibraryContextKey(): string {
-  const state = managementWorkspace?.getWorkbenchMachineryState();
+  const state = managementWorkspace?.getWorkbenchSceneContext?.() ?? managementWorkspace?.getWorkbenchMachineryState();
   const access = managementWorkspace?.getWorkbenchLayerAccess();
   const fingerprint = JSON.stringify([state?.projectId ?? null, state?.actorId ?? null, state?.canView ?? null,
-    access?.models ?? null, access?.files ?? null, access?.media ?? null]);
+    access?.models ?? null, access?.files ?? null, access?.media ?? null, managementWorkspace?.getTaskScopeKey?.() ?? null]);
   if (fingerprint !== sceneLibraryContextFingerprint) {
     sceneLibraryContextFingerprint = fingerprint; sceneLibraryContextRevision++;
   }
   return `${sceneLibraryContextRevision}:${fingerprint}`;
 }
 function getPhotogrammetryContextKey(): string {
-  const fingerprint = JSON.stringify([getSceneLibraryContextKey(), managementWorkspace?.canEditSceneLibraryModels() ?? null]);
+  const fingerprint = JSON.stringify([getSceneLibraryContextKey(), managementWorkspace?.canEditSceneLibraryModels() ?? null,
+    managementWorkspace?.ui?.getSnapshot()?.session.permissions.includes('admin') ?? null]);
   if (fingerprint !== photogrammetryContextFingerprint) { photogrammetryContextFingerprint = fingerprint; photogrammetryContextRevision++; }
   return `${photogrammetryContextRevision}:${fingerprint}`;
 }
@@ -4113,7 +4219,7 @@ const liveNavigation = new LiveCameraNavigation(viewer, {
   },
 });
 liveCameraDisplay = new LiveCameraDisplay(scenePresentation.root, viewer, {
-  ready: async () => { await sceneLibraryStartup; await readyForCameraAccount(); }, access: liveCameraAccess,
+  ready: async () => { await Promise.all([projectLibrary!.catalogueReady, readyForCameraAccount()]); }, access: liveCameraAccess,
   beginCamera: () => liveNavigation.enter(),
   endCamera: () => liveNavigation.leave(),
   configure: id => {
@@ -4175,16 +4281,21 @@ const sceneLibraryStartup = projectLibrary.start();
 void projectLibrary.catalogueReady.then(() => {
   if (viewer.isDestroyed()) return;
   scenePresentationReady = true;
+  focusPresentationView();
   publishScenePresentation();
 });
 // Show the presentation immediately; large model restores continue in the original background flow.
 if (startOnDisplay && !scenePresentation.open()) setBasemap(activeBasemapKey);
+void projectLibrary.sceneReady.then(() => {
+  if (viewer.isDestroyed()) return;
+  sceneModelsReady = true;
+  focusPresentationView();
+});
 void sceneLibraryStartup.then(() => {
-  sceneRestoreFinished = true;
+  if (viewer.isDestroyed()) return;
   focusPresentationView();
   publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
-  void gaussianSplats?.synchronize();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
 }).catch(error => {
   pendingPresentationView = undefined;

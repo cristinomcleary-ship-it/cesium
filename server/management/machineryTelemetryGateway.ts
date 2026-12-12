@@ -114,9 +114,16 @@ export class MachineryTelemetryGateway {
     return structuredClone(received);
   }
   snapshot(projectId: string, visibleResources: readonly ManagementRecord[], after = 0, streamId?: string) {
+    return this.prepareSnapshot(projectId, visibleResources)(after, streamId);
+  }
+  /** The resource binding is stable until its ledger or permissions change. Frames never are. */
+  prepareSnapshot(projectId: string, visibleResources: readonly ManagementRecord[]) {
+    const ids = new Set(visibleResources.filter(r => r.projectId === projectId && r.kind === "equipment" && r.status !== "deleted" && !r.deletedAt && r.machinery).map(r => r.id));
+    return (after = 0, streamId?: string) => this.snapshotForIds(projectId, ids, after, streamId);
+  }
+  private snapshotForIds(projectId: string, ids: ReadonlySet<string>, after: number, streamId?: string) {
     if (!Number.isSafeInteger(after) || after < 0) return fail(400, "MACHINERY_TELEMETRY_CURSOR", "after须为非负整数游标");
     this.prune();
-    const ids = new Set(visibleResources.filter(r => r.projectId === projectId && r.kind === "equipment" && r.status !== "deleted" && !r.deletedAt && r.machinery).map(r => r.id));
     const oldest = this.frames[0]?.sequence ?? this.sequence + 1;
     const reset = (!!streamId && streamId !== this.streamId) || after > this.sequence || (after > 0 && after < oldest - 1);
     const frames = this.frames.filter(f => f.projectId === projectId && ids.has(f.resourceId) && (reset || f.sequence > after));

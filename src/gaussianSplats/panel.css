@@ -4,6 +4,17 @@
   gap: 10px;
 }
 
+.gs-panel [hidden] { display: none !important; }
+.gs-panel [data-gs="localSection"],
+.gs-panel [data-gs="localSection"] label {
+  display: grid;
+  gap: 8px;
+  color: #b7cce6;
+  font-size: 12px;
+}
+.gs-item.is-error .gs-item-meta { color: #ffab9a; overflow-wrap: anywhere; }
+.gs-panel [data-gs="cancelImport"] { min-width: 0; }
+
 .gs-card {
   border: 1px solid rgba(110, 152, 206, 0.24);
   border-radius: 10px;

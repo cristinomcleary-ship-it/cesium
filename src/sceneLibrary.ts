@@ -34,6 +34,9 @@ type Hooks = {
   clearVideo: () => void;
   layersChanged: () => void;
   canReadRecord?: (record: Pick<LibraryRecord, "kind">) => boolean;
+  canEditRecord?: (record: Pick<LibraryRecord, "kind">) => boolean;
+  getActorId?: () => string | undefined;
+  getProjectId?: () => string | undefined;
   /** Explicit edit grant; the server remains the final authorization boundary. */
   canEditPhotogrammetry?: (record: LibraryRecord) => boolean;
   /** The current project/account/access identity; a late restore cannot enter a new context. */
@@ -46,8 +49,9 @@ type Hooks = {
   /** Capture the initiating display scope; invoke only after durable deletion. */
   prepareRecordDeletion?: (id: string) => (() => void) | undefined;
 };
-type Draft = { id: string; name: string; kind: LibraryKind; settings: LibrarySettings; files: Record<string, { name: string; blob: Blob }>; copy?: { type: "tiles"; path: string } | { type: "model"; url: string } };
+type Draft = { owner: string; id: string; name: string; kind: LibraryKind; settings: LibrarySettings; files: Record<string, { name: string; blob: Blob }>; copy?: { type: "tiles"; path: string } | { type: "model"; url: string } };
 type RestoreRequest = { context: string | undefined; slot?: 'imagery' | 'video'; sequence: number };
+type RecordUpdate = { visible?: boolean; settings?: LibrarySettings };
 export type VideoOverlaySaveProgress = { phase: "uploading" | "committing"; loaded: number; total: number };
 export type VideoOverlaySchemeSummary = { id: string; name: string; updatedAt: string; active: boolean; saving: boolean; error?: string };
 function videoSchemeName(record: Pick<LibraryRecord, "name" | "settings">): string {
@@ -58,8 +62,11 @@ export class SceneLibrary {
   readonly records = new Map<string, LibraryRecord>();
   private failures = new Map<string, string>();
   private drafts = new Map<string, Draft>();
+  private saving = new Set<string>();
   private restoring = new Set<string>();
-  private updates = new Map<string, { visible?: boolean; settings?: LibrarySettings }>();
+  private updates = new Map<string, RecordUpdate>();
+  private readonly updateContexts = new WeakMap<RecordUpdate, string>();
+  private videoEditBase?: { record: LibraryRecord; context: string };
   private updateTimer = 0;
   private flushTail: Promise<void> = Promise.resolve();
   private photogrammetryCommits = new Set<string>();
@@ -73,6 +80,10 @@ export class SceneLibrary {
   private deleted = new Set<string>();
   private cleanupPending = new Map<string, { name: string; kind: LibraryKind }>();
   private cameraTimer = 0;
+  private viewWriter?: string;
+  private viewSequence = 0;
+  private pendingView?: { view: SceneView; context?: string };
+  private startupView?: SceneView;
   private viewReady = false;
   private startupViewAllowed = true;
   private lastMapView?: SceneView;
@@ -88,11 +99,14 @@ export class SceneLibrary {
   /** The catalogue is available before potentially slow GPU restoration finishes. */
   catalogueReady: Promise<void> = Promise.resolve();
   private catalogueLoaded?: () => void;
+  /** Photography and model restores have settled. CAD draping and video may still be pending. */
+  sceneReady: Promise<void> = Promise.resolve();
+  private sceneLoaded?: () => void;
   constructor(private hooks: Hooks) {
     window.addEventListener("beforeunload", event => {
       if (this.pending || this.updates.size || this.drafts.size || this.photogrammetryCommits.size) { event.preventDefault(); event.returnValue = ""; }
     });
-    window.addEventListener("pagehide", () => { void this.flush(true); });
+    window.addEventListener("pagehide", () => { this.flushView(); void this.flush(true); });
     hooks.viewer.camera.moveEnd.addEventListener(() => {
       if (this.presentationCamera) return;
       const restored = this.restoredPresentationCamera;
@@ -114,9 +128,23 @@ export class SceneLibrary {
   }
   /** A late background restore must not move a camera the user has already taken over. */
   markSceneInteraction(): void { this.startupViewAllowed = false; }
+  private restoreStartupView(): void {
+    const view = this.startupView;
+    this.startupView = undefined;
+    if (!view || !this.startupViewAllowed || this.presentationCamera) return;
+    this.hooks.viewer.camera.cancelFlight();
+    this.hooks.viewer.camera.setView({ destination: Cartesian3.fromArray(view.position),
+      orientation: { direction: Cartesian3.fromArray(view.direction), up: Cartesian3.fromArray(view.up) } });
+  }
   /** Presentation presets own the camera only until the user returns to their workbench. */
   beginPresentationCamera(): void {
     if (this.presentationCamera) return;
+    // A requested early preset must return to the saved workbench, even while CAD/video load.
+    if (this.starting) {
+      this.restoreStartupView();
+      this.markSceneInteraction();
+      if (this.hooks.shouldSaveView?.() !== false) this.lastMapView = this.captureView();
+    }
     this.presentationCamera = capturePresentationCamera(this.hooks.viewer);
   }
   endPresentationCamera(): void {
@@ -177,6 +205,7 @@ export class SceneLibrary {
   get loadError(): string { return this.error; }
   start() {
     this.catalogueReady = new Promise(resolve => { this.catalogueLoaded = resolve; });
+    this.sceneReady = new Promise(resolve => { this.sceneLoaded = resolve; });
     this.ready = this.initialize();
     return this.ready;
   }
@@ -186,6 +215,7 @@ export class SceneLibrary {
     this.render();
     try {
       const listing = await libraryRequest<LibraryListing>("/records");
+      this.startupView = listing.view;
       for (const record of listing.records) if (!this.deleted.has(record.id) && !this.deleting.has(record.id)) this.records.set(record.id, record);
       for (const problem of listing.problems) if (problem.deleted && problem.kind) {
         this.deleted.add(problem.id);
@@ -223,23 +253,26 @@ export class SceneLibrary {
             await this.restore(record.id);
           }
         }));
+        if (kind === "Model") { this.sceneLoaded?.(); this.sceneLoaded = undefined; }
       }
       if (listing.view) {
         const v = listing.view;
         // Avoid requesting site-level photography detail while CAD is compiling.
         // A user who navigated during restoration retains control of the camera.
-        if (this.startupViewAllowed) {
-          this.hooks.viewer.camera.cancelFlight();
-          this.hooks.viewer.camera.setView({ destination: Cartesian3.fromArray(v.position), orientation: { direction: Cartesian3.fromArray(v.direction), up: Cartesian3.fromArray(v.up) } });
-        }
+        this.restoreStartupView();
         if (v.basemap !== "local" || this.activeImageryId) this.hooks.setBasemap(v.basemap);
         const select = document.querySelector<HTMLSelectElement>("#basemap");
         if (select) select.value = this.hooks.getBasemap();
       }
-      this.lastMapView = this.captureView();
+      if (!this.presentationCamera && this.hooks.shouldSaveView?.() !== false) this.lastMapView = this.captureView();
+      else this.lastMapView ??= listing.view;
       this.viewReady = true;
     } catch (error) { this.error = this.message(error); }
-    finally { this.catalogueLoaded?.(); this.catalogueLoaded = undefined; this.starting = false; this.render(); }
+    finally {
+      this.catalogueLoaded?.(); this.catalogueLoaded = undefined;
+      this.sceneLoaded?.(); this.sceneLoaded = undefined; this.startupView = undefined;
+      this.starting = false; this.render();
+    }
   }
   private message(error: unknown) { return error instanceof Error ? error.message : String(error); }
   private beginRestore(kind: LibraryKind): RestoreRequest {
@@ -271,17 +304,43 @@ export class SceneLibrary {
     this.videoRestoreTail = task.catch(() => undefined);
     return task;
   }
+  // Only an explicit retry by the same project/account may reclaim a failed
+  // draft after login. An in-flight attempt also pins the access generation.
+  private draftOwner() {
+    const actor = this.hooks.getActorId?.(), project = this.hooks.getProjectId?.();
+    if ((this.hooks.getActorId && !actor) || (this.hooks.getProjectId && !project)) return undefined;
+    return JSON.stringify([project ?? this.hooks.getContextKey?.(), actor]);
+  }
+  private canUseDraft(draft: Draft) {
+    const matches = draft.owner ? draft.owner === this.draftOwner() : !this.hooks.getActorId && !this.hooks.getProjectId;
+    return matches && this.hooks.canReadRecord?.(draft) !== false
+      && this.hooks.canEditRecord?.(draft) !== false;
+  }
   async save(id: string, name: string, kind: LibraryKind, settings: LibrarySettings, files: Draft["files"] = {}, copy?: Draft["copy"], reportProgress?: (progress: VideoOverlaySaveProgress) => void) {
     if (this.deleted.has(id) || this.deleting.has(id)) throw new Error("资料已删除，请重新导入后保存");
-    const retrying = this.drafts.has(id);
-    const draft: Draft = { id, name, kind, settings, files, copy };
+    if (this.saving.has(id)) throw new Error("该资料正在保存，请稍候");
+    const context = this.editContext(), owner = this.draftOwner(), previous = this.drafts.get(id);
+    if (!owner || (previous && (!this.canUseDraft(previous) || previous.kind !== kind)))
+      throw new Error("请在原工程使用原账号登录，核验编辑权限后再重试保存。");
+    const draft: Draft = { owner, id, name, kind, settings, files, copy };
+    const check = () => {
+      if (context !== this.editContext() || !this.canUseDraft(draft))
+        throw new Error("项目、账号或编辑权限已变化，请在原工程核验后重试保存。");
+    };
+    check();
+    const headers = this.actorHeaders();
     this.drafts.set(id, draft);
+    this.saving.add(id);
     this.pending++; this.render();
     try {
-      if (retrying) {
-        const response = await fetch("/__library/records/" + id, { cache: "no-store" });
+      if (previous) {
+        check();
+        const response = await fetch("/__library/records/" + id, { cache: "no-store", headers });
+        check();
         if (response.ok) {
           const recovered = await response.json() as LibraryRecord;
+          check();
+          if (recovered.id !== id || recovered.kind !== kind) throw new Error("保存结果与原草稿不一致，请核验资料");
           this.records.set(id, recovered); this.drafts.delete(id); this.failures.delete(id); this.error = "";
           return recovered;
         }
@@ -293,37 +352,52 @@ export class SceneLibrary {
         const value = { phase, loaded, total }; this.saveProgress.set(id, value); reportProgress?.(value); this.render();
       };
       for (const [slot, file] of Object.entries(files)) {
+        check();
         if (kind === "Drone Video") {
           progress("uploading", uploaded);
-          savedFiles[slot] = await this.uploadVideoFile(id, slot, file, loaded => progress("uploading", uploaded + loaded));
+          check();
+          savedFiles[slot] = await this.uploadVideoFile(id, slot, file, headers, check, loaded => progress("uploading", uploaded + loaded));
           uploaded += file.blob.size;
-        } else savedFiles[slot] = await libraryRequest<LibraryFile>("/records/" + id + "/files/" + slot + "?name=" + encodeURIComponent(file.name), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file.blob });
+        } else savedFiles[slot] = await libraryRequest<LibraryFile>("/records/" + id + "/files/" + slot + "?name=" + encodeURIComponent(file.name), { method: "POST", headers: { ...headers, "Content-Type": "application/octet-stream" }, body: file.blob });
       }
+      check();
       const savedSettings = { ...settings };
       if (copy) {
-        const file = await libraryRequest<LibraryFile>("/records/" + id + "/copy", jsonRequest("POST", copy));
+        const request = jsonRequest("POST", copy);
+        const file = await libraryRequest<LibraryFile>("/records/" + id + "/copy", { ...request, headers: { ...request.headers, ...headers } });
+        check();
         if (copy.type === "tiles") { savedSettings.url = file.url; savedSettings.localPath = copy.path; savedFiles.tiles = file; }
         else savedFiles.data = file;
       }
       if (kind === "Drone Video") progress("committing", total);
-      const record = await libraryRequest<LibraryRecord>("/records/" + id, jsonRequest("PUT", {
+      check();
+      const request = jsonRequest("PUT", {
         version: 1, id, name, kind, visible: true, createdAt: "", updatedAt: "", settings: savedSettings, files: savedFiles,
-      }));
+      });
+      const record = await libraryRequest<LibraryRecord>("/records/" + id, { ...request, headers: { ...request.headers, ...headers } });
+      // A standalone replay host keeps a confirmed save in its single shared
+      // catalogue. Its selection guard decides whether to activate the video.
+      if (kind !== "Drone Video" || this.hooks.getActorId || this.hooks.getProjectId) check();
       this.records.set(id, record); this.failures.delete(id); this.drafts.delete(id); this.error = "";
       return record;
     } catch (error) {
-      this.error = "尚未保存：" + name + "。请在资料库重试，保存完成前不要关闭浏览器或服务。";
+      this.error = "资料尚未确认保存。请在原工程的资料库重试，保存完成前不要关闭浏览器或服务。";
       this.failures.set(id, this.message(error)); throw error;
-    } finally { this.saveProgress.delete(id); this.pending--; this.render(); }
+    } finally { this.saving.delete(id); this.saveProgress.delete(id); this.pending--; this.render(); }
   }
-  private uploadVideoFile(id: string, slot: string, file: { name: string; blob: Blob }, progress: (loaded: number) => void): Promise<LibraryFile> {
+  private uploadVideoFile(id: string, slot: string, file: { name: string; blob: Blob }, headers: Record<string, string>, check: () => void, progress: (loaded: number) => void): Promise<LibraryFile> {
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
       request.open("POST", "/__library/records/" + id + "/files/" + slot + "?name=" + encodeURIComponent(file.name));
       request.setRequestHeader("X-Cesium-Library", "1"); request.setRequestHeader("Content-Type", "application/octet-stream");
+      for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
       request.responseType = "json";
-      request.upload.onprogress = event => progress(Math.min(file.blob.size, event.loaded));
+      request.upload.onprogress = event => {
+        try { check(); } catch (error) { reject(error); request.abort(); return; }
+        progress(Math.min(file.blob.size, event.loaded));
+      };
       request.onload = () => {
+        try { check(); } catch (error) { reject(error); return; }
         const body = request.response as (LibraryFile & { error?: string }) | null;
         if (request.status < 200 || request.status >= 300 || body?.error || !body?.url) {
           reject(new Error(body?.error || `录像上传失败（HTTP ${request.status}），保存草稿已保留`)); return;
@@ -335,10 +409,33 @@ export class SceneLibrary {
       request.send(file.blob);
     });
   }
-  queueUpdate(id: string, patch: { visible?: boolean; settings?: LibrarySettings }) {
+  private editContext() {
+    return JSON.stringify([this.hooks.getContextKey?.(), this.hooks.getPhotogrammetryContextKey?.(), this.hooks.getActorId?.()]);
+  }
+  private actorHeaders(): Record<string, string> {
+    const actor = this.hooks.getActorId?.();
+    return actor ? { "X-Cesium-Expected-Actor": encodeURIComponent(actor) } : {};
+  }
+  private writable(id: string, context: string) {
+    const record = this.records.get(id);
+    return !!record && !this.deleting.has(id) && this.editContext() === context
+      && this.hooks.canReadRecord?.(record) !== false && this.hooks.canEditRecord?.(record) !== false;
+  }
+  private enqueue(id: string, patch: RecordUpdate, context: string) {
+    // Keep ownership separate from the user data sent to the server.
+    this.updateContexts.set(patch, context);
+    this.updates.set(id, patch);
+  }
+  queueUpdate(id: string, patch: RecordUpdate) {
     if (!this.records.has(id) || this.restoring.has(id) || this.deleting.has(id)) return;
-    const previous = this.updates.get(id);
-    this.updates.set(id, { ...previous, ...patch, settings: { ...previous?.settings, ...patch.settings } });
+    const context = this.editContext(), queued = this.updates.get(id);
+    const previous = queued && this.updateContexts.get(queued) === context ? queued : undefined;
+    if (!this.writable(id, context)) {
+      this.updates.delete(id);
+      if (patch.settings) { this.failures.set(id, "当前账号没有资料编辑权限，更改未保存。"); this.render(); }
+      return;
+    }
+    this.enqueue(id, { ...previous, ...patch, settings: { ...previous?.settings, ...patch.settings } }, context);
     if (!this.updateTimer) this.updateTimer = window.setTimeout(() => { this.updateTimer = 0; void this.flush(); }, 120);
     this.render();
   }
@@ -387,9 +484,11 @@ export class SceneLibrary {
       const path = '/records/' + encodeURIComponent(id);
       let record: LibraryRecord;
       try {
-        record = await libraryRequest<LibraryRecord>(path, { ...jsonRequest('PATCH', {
+        const patch = jsonRequest('PATCH', {
           settings: { matrix: savedMatrix, photogrammetryEditor: savedEditor },
-        }), signal: AbortSignal.timeout(15_000) });
+        });
+        record = await libraryRequest<LibraryRecord>(path, { ...patch,
+          headers: { ...patch.headers, ...this.actorHeaders() }, signal: AbortSignal.timeout(15_000) });
         checkCurrent(); matchesSaved(record);
       } catch (error) {
         checkCurrent();
@@ -422,17 +521,27 @@ export class SceneLibrary {
   private async writeUpdates(keepalive = false) {
     const batch = [...this.updates]; this.updates.clear();
     for (const [id, patch] of batch) {
-      if (this.deleting.has(id) || !this.records.has(id)) continue;
+      const context = this.updateContexts.get(patch) ?? this.editContext();
+      if (!this.writable(id, context)) continue;
       this.pending++; this.render();
       try {
-        const record = await libraryRequest<LibraryRecord>("/records/" + id, { ...jsonRequest("PATCH", patch), keepalive });
-        if (!this.deleting.has(id) && !this.deleted.has(id)) this.records.set(id, record);
+        const request = jsonRequest("PATCH", patch);
+        const record = await libraryRequest<LibraryRecord>("/records/" + id, {
+          ...request, headers: { ...request.headers, ...this.actorHeaders() }, keepalive
+        });
+        if (!this.writable(id, context)) continue;
+        this.records.set(id, record);
         this.failures.delete(id);
       } catch (error) {
+        if (!this.writable(id, context)) continue;
         this.failures.set(id, "更改未保存：" + this.message(error));
-        if (!this.deleting.has(id) && !this.deleted.has(id)) {
-          const newer = this.updates.get(id);
-          this.updates.set(id, { ...patch, ...newer, settings: { ...patch.settings, ...newer?.settings } });
+        const newer = this.updates.get(id);
+        if (newer && this.updateContexts.get(newer) !== context) continue;
+        if (error instanceof LibraryRequestError && error.status >= 400 && error.status < 500) {
+          // Denials and conflicts require a fresh user decision, never a pagehide retry.
+          this.updates.delete(id);
+        } else {
+          this.enqueue(id, { ...patch, ...newer, settings: { ...patch.settings, ...newer?.settings } }, context);
         }
       } finally { this.pending--; this.render(); }
     }
@@ -450,11 +559,23 @@ export class SceneLibrary {
     if (!this.presentationCamera && this.hooks.shouldSaveView?.() !== false) this.lastMapView = this.captureView();
     if (!this.lastMapView) return;
     const view: SceneView = { ...this.lastMapView, activeImageryId: this.activeImageryId, activeVideoId: this.activeVideoId };
-    this.cameraTimer = window.setTimeout(() => {
-      void libraryRequest("/view", { ...jsonRequest("PUT", view), keepalive: true }).catch(error => {
-        this.error = "视角未保存：" + this.message(error); this.render();
-      });
-    }, 150);
+    this.pendingView = { view, context: this.hooks.getContextKey?.() };
+    this.cameraTimer = window.setTimeout(() => this.flushView(), 150);
+  }
+  private flushView() {
+    window.clearTimeout(this.cameraTimer); this.cameraTimer = 0;
+    const pending = this.pendingView; this.pendingView = undefined;
+    if (!pending || pending.context !== this.hooks.getContextKey?.()) return;
+    const sequence = ++this.viewSequence;
+    const request = jsonRequest("PUT", pending.view);
+    this.viewWriter ??= crypto.randomUUID();
+    // pagehide cannot wait behind an earlier fetch. Sequence checks serialize publication on the server.
+    void libraryRequest("/view", { ...request, keepalive: true,
+      headers: { ...request.headers, ...this.actorHeaders(), "X-Cesium-View-Order": this.viewWriter + "." + sequence }
+    }).catch(error => {
+      if (sequence !== this.viewSequence || pending.context !== this.hooks.getContextKey?.()) return;
+      this.error = "视角未保存：" + this.message(error); this.render();
+    });
   }
   private async file(record: LibraryRecord, slot: string, signal?: AbortSignal) {
     const file = record.files[slot]; if (!file) throw new Error("缺少已保存的 " + slot + " 文件");
@@ -505,7 +626,9 @@ export class SceneLibrary {
     for (const slot of Object.keys(record.files)) { this.checkRestore(record, request); files[slot] = await this.file(record, slot); }
     // Large video reads can outlive a permission change. Recheck before handing
     // already downloaded bytes and scene objects to the controller.
-    await this.readableRecord(record.id); await this.videoOverlayDependencies(settings);
+    const current = await this.readableRecord(record.id);
+    if ((current.revision ?? 1) !== (record.revision ?? 1)) throw new Error("读取期间录像方案已变化，请重新打开。");
+    await this.videoOverlayDependencies(settings);
     this.checkRestore(record, request);
     if (options.asCopy) {
       const name = options.name?.trim() || `${videoSchemeName(record).slice(0, 490)} · 副本`;
@@ -513,6 +636,8 @@ export class SceneLibrary {
       (settings as SavedVideoOverlaySettings & { schemeName?: string }).schemeName = name;
     }
     await this.commitVideo(record, request, checkCurrent => this.hooks.restoreVideo(files, settings, options.asCopy ? undefined : record.id, checkCurrent));
+    // A catalogue refresh does not advance the revision actually loaded by the editor.
+    if (!options.asCopy) this.videoEditBase = { record, context: this.editContext() };
   }
   async openVideoOverlayScheme(id: string, options: { asCopy?: boolean; name?: string } = {}): Promise<void> {
     if (this.restoring.has(id) || this.deleting.has(id) || this.unloading.has(id)) throw new Error("方案正在打开、移出场景或删除，请稍候");
@@ -692,29 +817,65 @@ export class SceneLibrary {
   }
 
   async updateVideoOverlaySettings(id: string, settings: SavedVideoOverlaySettings, pos?: File): Promise<void> {
-    const record = this.records.get(id);
+    const edit = this.videoEditBase?.record.id === id ? this.videoEditBase : undefined;
+    const record = edit?.record ?? this.records.get(id);
     if (!record || record.kind !== "Drone Video" || record.settings.video?.mode !== "cc-overlay") throw new Error("找不到对应的 CC 融合录像，请重新保存录像");
     if (this.restoring.has(id) || this.deleting.has(id)) throw new Error("录像正在恢复或删除，请稍后保存");
+    const context = edit?.context ?? this.editContext();
+    const check = () => {
+      if (!this.writable(id, context)) throw new Error("录像已移除或项目、账号、编辑权限已变化，方案草稿已保留。");
+    };
+    check();
+    const video = structuredClone(settings);
     const metadata = (record.settings.video.fileMetadata as Record<string, { name: string; size: number; lastModified: number }> | undefined)?.pos;
-    if (pos && (!record.files.pos || !metadata || metadata.name !== pos.name || metadata.size !== pos.size || metadata.lastModified !== pos.lastModified)) {
-      await this.flush();
-      this.pending++; this.render();
-      try {
+    const replace = pos && (!record.files.pos || !metadata || metadata.name !== pos.name || metadata.size !== pos.size || metadata.lastModified !== pos.lastModified);
+    const path = "/records/" + encodeURIComponent(id);
+    const commit = this.flush().then(async () => {
+      check();
+      const revision = record.revision ?? 1;
+      const headers = { ...this.actorHeaders(), "If-Match": '"' + revision + '"' };
+      let request: RequestInit;
+      if (replace) {
         const form = new FormData();
         form.append("pos", pos, pos.name);
-        form.append("settings", JSON.stringify({ video: structuredClone(settings) }));
-        const saved = await libraryRequest<LibraryRecord>("/records/" + id + "/pos", { method: "POST", body: form });
-        if (!this.records.has(id) || this.deleting.has(id)) throw new Error("方案正在删除，未保存 POS 附件");
-        this.records.set(id, saved);
-      } finally { this.pending--; this.render(); }
-    }
-    this.queueUpdate(id, { settings: { video: structuredClone(settings) as unknown as Record<string, unknown> } });
-    await this.flush();
-    if (this.failures.has(id)) throw new Error(this.failures.get(id));
-    if (!this.records.has(id)) throw new Error("录像已被删除，融合参数未能保存");
+        form.append("settings", JSON.stringify({ video }));
+        request = { method: "POST", headers, body: form };
+      } else {
+        const patch = jsonRequest("PATCH", { settings: { video } });
+        request = { ...patch, headers: { ...patch.headers, ...headers } };
+      }
+      let saved: LibraryRecord;
+      try {
+        saved = await libraryRequest<LibraryRecord>(replace ? path + "/pos" : path, request);
+      } catch (error) {
+        check();
+        if (error instanceof LibraryRequestError && error.status >= 400 && error.status < 500) throw error;
+        // A lost success response must not cause another upload. Require the exact committed draft.
+        saved = await libraryRequest<LibraryRecord>(path, { signal: AbortSignal.timeout(15_000) });
+        if (saved.revision !== revision + 1 || JSON.stringify(saved.settings.video) !== JSON.stringify(video)
+            || (replace && (!saved.files.pos || saved.files.pos.url === record.files.pos?.url))) throw error;
+      }
+      check();
+      this.records.set(id, saved);
+      this.videoEditBase = { record: saved, context };
+      this.failures.delete(id);
+    });
+    this.flushTail = commit.catch(() => undefined);
+    this.pending++; this.render();
+    try { await commit; }
+    catch (error) {
+      if (this.writable(id, context)) this.failures.set(id, "方案未保存：" + this.message(error));
+      throw error;
+    } finally { this.pending--; this.render(); }
   }
 
-  markVideo(id: string) { ++this.restoreSequences.video; this.activeVideoId = id; this.render(); this.saveView(); }
+  markVideo(id: string) {
+    ++this.restoreSequences.video; this.activeVideoId = id;
+    const record = this.records.get(id);
+    if (record?.settings.video?.mode === "cc-overlay" && this.videoEditBase?.record.id !== id)
+      this.videoEditBase = { record, context: this.editContext() };
+    this.render(); this.saveView();
+  }
   markImagery(id: string) { ++this.restoreSequences.imagery; this.activeImageryId = id; this.render(); this.saveView(); }
   /** Release this session's renderers only. Saved records, files and display preferences remain restorable. */
   async unload(id: string): Promise<boolean> {
@@ -761,14 +922,25 @@ export class SceneLibrary {
     this.records.delete(id); this.failures.delete(id); this.drafts.delete(id); this.updates.delete(id);
     this.render();
   }
-  async delete(id: string, confirm = true): Promise<boolean> {
-    if (this.deleting.has(id) || this.unloading.has(id) || this.photogrammetryCommits?.has(id)) return false;
-    if (this.pending) { this.hooks.notify("请等待当前资料保存完成后再删除",true); return false; }
-    const target = this.records.get(id) ?? this.drafts.get(id) ?? this.cleanupPending.get(id);
+  async delete(id: string, confirm = true, options: { throwOnFailure?: boolean } = {}): Promise<boolean> {
+    // SceneDisplayPanel reserves false for explicit user cancellation. Legacy
+    // library actions keep their boolean result and local notification.
+    const blocked = (message: string) => {
+      if (options.throwOnFailure) throw new Error(message);
+      this.hooks.notify(message, true);
+      return false;
+    };
+    if (this.deleting.has(id) || this.unloading.has(id) || this.photogrammetryCommits?.has(id)) {
+      return options.throwOnFailure ? blocked("请等待当前资料操作完成后再删除") : false;
+    }
+    if (this.pending) return blocked("请等待当前资料保存完成后再删除");
+    const draft = this.drafts.get(id);
+    if (draft && !this.canUseDraft(draft)) return blocked("请在原工程使用原账号操作此草稿。");
+    const target = this.records.get(id) ?? draft ?? this.cleanupPending.get(id);
     if (!target) return true;
-    if (this.hooks.canReadRecord?.(target) === false) { this.hooks.notify("当前账号没有此资料的删除权限", true); return false; }
+    if (this.hooks.canReadRecord?.(target) === false) return blocked("当前账号没有此资料的删除权限");
     const { name, kind } = target;
-    const context = this.hooks.getContextKey?.();
+    const context = this.editContext(), headers = this.actorHeaders();
     if (confirm && !window.confirm("删除资料“" + name + "”？\n将删除资料库记录、平台保存的文件副本及当前场景对象；关联该资料的内容可能无法再打开原件。电脑上最初选择的导入文件不受影响。\n若只需暂时移出画面，请使用场景目录中的“隐藏”。")) return false;
     const completeDisplayDeletion = this.hooks.prepareRecordDeletion?.(id);
     const unsaved = this.updates.get(id);
@@ -776,11 +948,11 @@ export class SceneLibrary {
     try {
       const loading = this.hooks.cadLoads?.get(id);
       if (loading) { loading.cancel(); await loading.settled; }
-      if (this.restoring.has(id)) { this.hooks.notify("请等待当前资料恢复完成后再删除",true); return false; }
+      if (this.restoring.has(id)) throw new Error("请等待当前资料恢复完成后再删除");
       if (!this.owns(id)) return true;
-      if (context !== this.hooks.getContextKey?.() || this.hooks.canReadRecord?.(target) === false)
+      if (context !== this.editContext() || (draft && !this.canUseDraft(draft)) || this.hooks.canReadRecord?.(target) === false)
         throw new Error('项目或账号权限已变化，未删除资料。');
-      await libraryRequest("/records/" + id, { method: "DELETE" });
+      await libraryRequest("/records/" + id, { method: "DELETE", headers });
       this.deleted.add(id);
       this.cleanupPending.set(id, { name, kind });
       this.detachDeleted(id);
@@ -796,7 +968,7 @@ export class SceneLibrary {
         if (unsaved) this.updates.set(id, unsaved);
         this.error = "删除未完成，资料保留：" + this.message(error);
       }
-      this.hooks.notify(this.error, true); return false;
+      return blocked(this.error);
     }
     finally {
       this.deleting.delete(id); this.pending--;
@@ -824,7 +996,12 @@ export class SceneLibrary {
   async clear() {
     if (this.busy) return this.hooks.notify("请等待资料保存或恢复完成", true);
     if (!window.confirm("删除全部已保存的工程资料？关闭软件不需要执行此操作。")) return;
-    for (const id of new Set([...this.records.keys(), ...this.drafts.keys(), ...this.cleanupPending.keys()])) await this.delete(id, false);
+    const context = this.editContext();
+    for (const id of new Set([...this.records.keys(), ...this.drafts.keys(), ...this.cleanupPending.keys()])) {
+      if (context !== this.editContext()) break;
+      const draft = this.drafts.get(id);
+      if (!draft || this.canUseDraft(draft)) await this.delete(id, false);
+    }
     this.render();
   }
   render() {
@@ -839,6 +1016,7 @@ export class SceneLibrary {
     list.replaceChildren();
     for (const id of new Set([...this.records.keys(), ...this.drafts.keys(), ...this.cleanupPending.keys()])) {
       const record = this.records.get(id); const draft = this.drafts.get(id);
+      if (draft && !this.canUseDraft(draft)) continue;
       const cleanup = this.cleanupPending.get(id);
       if (this.hooks.canReadRecord?.(record ?? draft ?? cleanup!) === false) continue;
       const row = document.createElement("div"); row.className = "saved-record"; row.dataset.savedId = id;

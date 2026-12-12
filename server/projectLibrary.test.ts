@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createProjectLibrary } from "./projectLibrary.ts";
-import { setManagementActor } from "./management/actorContext.ts";
+import { readLibraryMetadata, setManagementActor } from "./management/actorContext.ts";
 
-async function fixture(options: { removeOwnedDirectory?: (path: string) => Promise<void>; actor?: Parameters<typeof setManagementActor>[1] } = {}) {
+async function fixture(options: { removeOwnedDirectory?: (path: string) => Promise<void>; actor?: Parameters<typeof setManagementActor>[1]; revalidate?: Parameters<typeof setManagementActor>[2] } = {}) {
   await mkdir("tmp/library-unit", { recursive: true });
   const root = await mkdtemp(resolve("tmp/library-unit/case-"));
-  const { actor, ...libraryOptions } = options;
+  const { actor, revalidate, ...libraryOptions } = options;
   const library = createProjectLibrary(root, { ...libraryOptions, resolveTiles: path => ({ root: path, entry: join(path, "tileset.json") }) });
-  const server = createServer((req, res) => { if (actor) setManagementActor(req, actor); void library.middleware(req, res, () => { res.statusCode = 404; res.end(); }); });
+  const server = createServer((req, res) => { if (actor) setManagementActor(req, actor, revalidate); void library.middleware(req, res, () => { res.statusCode = 404; res.end(); }); });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
   const url = "http://127.0.0.1:" + port + "/__library";
@@ -84,6 +84,104 @@ test("a corrupt record is reported without erasing it or healthy records", async
     const list = await f.library.list();
     assert.equal(list.problems[0].id, "broken");
     assert.equal(await readFile(join(dir, "record.json"), "utf8"), "{broken");
+  } finally { await f.close(); }
+});
+test("invalid sort fields are isolated per record, and legacy timestamps do not require rewriting the index", async () => {
+  const f = await fixture();
+  try {
+    const legacy = { version: 1, name: "Old", kind: "GIS", visible: true, files: {}, settings: {}, createdAt: "2026-10-11" };
+    for (const [id, fields] of Object.entries({ a: {}, b: { createdAt: undefined }, c: { updatedAt: 9 },
+      d: { createdAt: null }, e: { createdAt: "2026-10-12T00:00:00.000Z" } })) {
+      await mkdir(join(f.library.root, "records", id), { recursive: true });
+      await writeFile(join(f.library.root, "records", id, "record.json"), JSON.stringify({ ...legacy, id, ...fields }));
+    }
+    const original = (id: string) => readFile(join(f.library.root, "records", id, "record.json"), "utf8");
+    const before = await Promise.all(["a", "b", "c", "d"].map(original));
+    const { status, data } = await f.call("/records");
+    assert.equal(status, 200);
+    assert.deepEqual(data.records.map((r: { id: string }) => r.id), ["a", "e"]);
+    assert.equal(data.records[0].updatedAt, legacy.createdAt);
+    assert.equal(data.records[0].revision, 1);
+    assert.deepEqual(data.problems.map((r: { id: string }) => r.id).sort(), ["b", "c", "d"]);
+    assert.equal((await f.call("/records/b", "PATCH", { visible: false })).status, 422);
+    assert.deepEqual(await Promise.all(["a", "b", "c", "d"].map(original)), before);
+    const updated = await f.call("/records/a", "PATCH", { visible: false }, { "If-Match": '"1"' });
+    assert.equal(updated.data.revision, 2);
+  } finally { await f.close(); }
+});
+
+test("the metadata cache is scoped to one request and one absolute path", async () => {
+  const f = await fixture();
+  try {
+    const a = join(f.root, "a.json"), b = join(f.root, "b.json");
+    await writeFile(a, '{"kind":"Model"}'); await writeFile(b, '{"kind":"CAD"}');
+    const req = {} as IncomingMessage;
+    const first = readLibraryMetadata(req, a);
+    assert.equal(first, readLibraryMetadata(req, a));
+    assert.equal((await first).kind, "Model");
+    await writeFile(a, '{"kind":"Imagery"}');
+    assert.equal((await readLibraryMetadata(req, a)).kind, "Model");
+    assert.equal((await readLibraryMetadata({} as IncomingMessage, a)).kind, "Imagery");
+    assert.equal((await readLibraryMetadata(req, b)).kind, "CAD");
+  } finally { await f.close(); }
+});
+
+test("view writes arriving in reverse order retain the newest pose and isolate page sequence numbers", async () => {
+  const f = await fixture();
+  try {
+    const put = (order: string, x: number) => f.call("/view", "PUT", {
+      position: [x, 2, 3], direction: [1, 0, 0], up: [0, 0, 1], basemap: "street"
+    }, { "X-Cesium-View-Order": order });
+    assert.equal((await put("page1.2", 22)).status, 200);
+    assert.equal((await put("page1.1", 11)).status, 200);
+    assert.equal((await put("page1.2", 33)).status, 200);
+    assert.equal((await f.library.list()).view?.position[0], 22);
+    assert.equal((await put("page2.1", 44)).status, 200);
+    assert.equal((await put("page1.1", 55)).status, 200);
+    assert.equal((await put("page1.0", 66)).status, 400);
+    assert.equal((await f.library.list()).view?.position[0], 44);
+  } finally { await f.close(); }
+});
+
+test("a session cookie change cannot publish another actor's queued edit", async () => {
+  const actor: Parameters<typeof setManagementActor>[1] = { id: "new-user", displayName: "Fixture", roles: ["owner"], authMode: "local-account", permissions: ["admin", "read", "files"] };
+  const f = await fixture({ actor });
+  try {
+    await f.library.save("old", { version: 1, id: "old", name: "Old", kind: "GIS", settings: {}, visible: true, files: {} });
+    const stale = await f.call("/records/old", "PATCH", { visible: false }, { "X-Cesium-Expected-Actor": "old-user" });
+    assert.equal(stale.status, 403);
+    assert.equal((await f.library.list()).records[0].visible, true);
+  } finally { await f.close(); }
+});
+test("creation, conversion, retry lookup and deletion reject stale actors and commit-time revocations", async () => {
+  type Actor = Parameters<typeof setManagementActor>[1];
+  const actor: Actor = { id: "current", displayName: "Fixture", roles: ["owner"], authMode: "local-account", permissions: ["admin", "read", "files", "models"] };
+  let current = actor;
+  const f = await fixture({ actor, revalidate: () => current });
+  try {
+    const payload = { version: 1, id: "asset", name: "Asset", kind: "Model", settings: {}, visible: true, files: {} };
+    const cache = join(f.root, ".model-cache", "fixture");
+    await mkdir(cache, { recursive: true }); await writeFile(join(cache, "model.glb"), "fixture");
+    const copy = { type: "model", url: "/__models/files/fixture/model.glb" };
+    for (const reason of ["distinct", "revoked"]) {
+      const headers = { "X-Cesium-Expected-Actor": reason === "distinct" ? "other" : actor.id };
+      current = reason === "distinct" ? actor : { ...actor, permissions: ["read", "models"] };
+      assert.equal((await f.call("/records/asset/files/source?name=x", "POST", "fixture", headers)).status, 403);
+      assert.equal((await f.call("/records/asset/copy", "POST", copy, headers)).status, 403);
+      assert.equal((await f.call("/records/asset", "PUT", payload, headers)).status, 403);
+      assert.equal((await f.call("/records/asset", "DELETE", undefined, headers)).status, 403);
+      await assert.rejects(readFile(join(f.library.root, "records", "asset", "source", "x")), { code: "ENOENT" });
+      await assert.rejects(readFile(join(f.library.root, "records", "asset", "data", "model.glb")), { code: "ENOENT" });
+      assert.equal((await f.library.list()).records.length, 0);
+    }
+    current = actor;
+    const headers = { "X-Cesium-Expected-Actor": actor.id };
+    assert.equal((await f.call("/records/asset/files/source?name=x", "POST", "fixture", headers)).status, 200);
+    assert.equal((await f.call("/records/asset/copy", "POST", copy, headers)).status, 200);
+    assert.equal((await f.call("/records/asset", "PUT", payload, headers)).status, 200);
+    assert.equal((await f.call("/records/asset", "GET", undefined, { "X-Cesium-Expected-Actor": "other" })).status, 403);
+    assert.equal((await f.call("/records/asset", "GET", undefined, headers)).status, 200);
+    assert.equal((await f.call("/records/asset", "DELETE", undefined, headers)).status, 200);
   } finally { await f.close(); }
 });
 test("rejects cross-site writes and traversal; serves binary ranges correctly", async () => {

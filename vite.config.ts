@@ -11,7 +11,8 @@ import { safetySpatialPlugin } from "./server/safetySpatialStore";
 import { defineConfig } from "vite";
 import { createProjectLibrary } from "./server/projectLibrary";
 import { viteStaticCopy } from "vite-plugin-static-copy";
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { sendFileStream } from "./server/httpFile.ts";
 import { mkdir as mkdirAsync, open as openAsync, stat as statAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -429,7 +430,7 @@ async function basemapAndDiagnosticsMiddleware(request: IncomingMessage, respons
       response.statusCode = 200;
       response.setHeader("Content-Type", cachedContentType);
       response.setHeader("Cache-Control", "public, max-age=2592000, immutable");
-      return createReadStream(cacheFile).pipe(response);
+      return sendFileStream(response, cacheFile);
     }
   } catch {
     // Cache miss: fetch below. The hot cache path remains fully asynchronous.

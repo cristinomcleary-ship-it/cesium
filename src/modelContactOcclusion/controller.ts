@@ -148,9 +148,18 @@ export class ModelContactOcclusionController {
     const context = this.options.getContext(), key = contextKey(context);
     if (key !== this.currentContext) { for (const entry of this.entries.values()) this.release(entry); this.entries.clear(); this.currentContext = key; }
     if (!context) return;
-    const instances = this.options.getInstances().filter(instance => !instance.model.isDestroyed());
-    for (const [id, entry] of this.entries) if (!instances.some(instance => instance.id === id && instance.model === entry.instance.model && instance.url === entry.instance.url)) { this.release(entry); this.entries.delete(id); }
-    for (const instance of instances) {
+    const instances = new Map(this.options.getInstances().filter(instance => !instance.model.isDestroyed()).map(instance => [instance.id, instance]));
+    for (const [id, entry] of this.entries) {
+      const instance = instances.get(id);
+      if (!instance || instance.model !== entry.instance.model || instance.url !== entry.instance.url) {
+        this.release(entry); this.entries.delete(id);
+      }
+    }
+    // Only this synchronous pass can share a snapshot. Async completions and
+    // permission-sensitive UI actions still recheck the live model and context.
+    let targets: ModelContactTarget[] | undefined;
+    const frameTargets = () => targets ??= this.options.getTargets().filter(target => !target.tileset.isDestroyed());
+    for (const instance of instances.values()) {
       let entry = this.entries.get(instance.id);
       if (!entry) {
         const storageKey = `model-contact:v1:${JSON.stringify([context.projectId, context.actorId ?? null, instance.id])}`;
@@ -174,7 +183,7 @@ export class ModelContactOcclusionController {
         } catch { /* Invalid personal preferences never become scene effects. */ }
         this.entries.set(instance.id, entry);
       } else entry.instance = instance;
-      this.check(entry);
+      this.check(entry, frameTargets);
     }
   }
   private storage() { return this.options.storage ?? globalThis.localStorage; }
@@ -247,10 +256,16 @@ export class ModelContactOcclusionController {
   private current(entry: Entry) { return !this.disposed && this.entries.get(entry.instance.id) === entry && this.currentContext === contextKey(this.options.getContext()) && !entry.instance.model.isDestroyed()
     && this.options.getInstances().some(instance => instance.id === entry.instance.id && instance.model === entry.instance.model && instance.url === entry.instance.url); }
   private stable3D() { return this.options.viewer.scene.mode === SceneMode.SCENE3D && this.options.viewer.scene.morphTime === 1; }
-  private check(entry: Entry) {
-    if (!this.current(entry)) return;
+  private check(entry: Entry, frameTargets?: () => ModelContactTarget[]) {
+    if (frameTargets ? this.disposed || this.entries.get(entry.instance.id) !== entry || entry.instance.model.isDestroyed() : !this.current(entry)) return;
     if (this.suspensions) { this.abort(entry); entry.scope?.setEnabled(false); this.report(entry, 'paused', '当前模式暂时停用模型遮挡，退出后恢复。'); return; }
-    if (!entry.enabled) { this.report(entry, 'disabled', '模型遮挡已关闭。'); return; }
+    if (!entry.enabled) {
+      if (entry.status.state !== 'disabled' || entry.status.targetId !== entry.targetId || entry.status.componentCount !== entry.selectedCount
+        || entry.status.partial !== (!!entry.selectedNodes?.length && !!entry.physicalNodes?.length && entry.selectedNodes.length < entry.physicalNodes.length)) {
+        this.report(entry, 'disabled', '模型遮挡已关闭。');
+      }
+      return;
+    }
     if (!this.stable3D()) {
       this.abort(entry); entry.attempted = false; entry.failedApplyKey = undefined; this.withdraw(entry);
       this.report(entry, 'paused', '模型遮挡仅在稳定三维视图生效；切回三维后恢复，已保存开关保持。'); return;
@@ -278,7 +293,7 @@ export class ModelContactOcclusionController {
       this.abort(entry); this.withdraw(entry); this.report(entry, 'error', `模型遮挡已撤销：${message(error)}`, true); return;
     }
     if (entry.selectedNodes?.length === 0) { this.abort(entry); this.withdraw(entry); this.report(entry, 'empty', '当前没有启用遮挡的构件。'); return; }
-    const authorized = this.getTargets(), targets = authorized.filter(target => entry.targetId === 'all' || target.id === entry.targetId);
+    const authorized = frameTargets ? frameTargets() : this.getTargets(), targets = authorized.filter(target => entry.targetId === 'all' || target.id === entry.targetId);
     // A target that lost access is released immediately. An authorized previous
     // choice remains until its replacement is successfully prepared and adopted.
     if ([...entry.appliedTargets].some(([id, tileset]) => !authorized.some(target => target.id === id && target.tileset === tileset))) this.withdraw(entry);

@@ -6,13 +6,15 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
-import { managementActor } from './management/actorContext.ts';
+import { Worker } from 'node:worker_threads';
+import { managementActor, revalidateManagementActor } from './management/actorContext.ts';
 import { assertSameOrigin, boundedJson, HttpBoundaryError, privateJson } from './httpBoundary.ts';
 import {
   estimateSpzWasmBytes,
   IDENTITY_MAT4,
-  parseGaussianSource,
-  tileGaussianSplat,
+  likelyEarthCentered,
+  type TilingOptions,
+  type TilingResult,
   type Mat4,
 } from './gaussianSplatTiler.ts';
 import type { PhotogrammetryTransform } from '../src/photogrammetryTransform.ts';
@@ -28,6 +30,8 @@ import {
 
 type Options = {
   storageRoot: string;
+  requireActor?: boolean;
+  tileTimeoutMs?: number;
 };
 
 const VALID_ID = /^[a-zA-Z0-9_-]{8,80}$/;
@@ -149,17 +153,18 @@ function normalizePhotogrammetryEditor(input: unknown): PhotogrammetryTransform 
   };
 }
 
-async function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
+async function atomicWriteJson(filePath: string, value: unknown, beforeCommit: () => void): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   const temp = `${filePath}.${randomUUID()}.pending`;
   const handle = await open(temp, 'wx');
   try {
-    await handle.writeFile(JSON.stringify(value, null, 2), 'utf8');
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
+    try {
+      await handle.writeFile(JSON.stringify(value, null, 2), 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    beforeCommit();
     await rename(temp, filePath);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
@@ -224,6 +229,11 @@ function asMat4(value: unknown): Mat4 | undefined {
 
 type TilesetGlbRef = { uri: string; transform: Mat4 };
 
+function relativeTilePath(uri: string) {
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(uri)) return undefined;
+  try { return decodeURIComponent(uri); } catch { return uri; }
+}
+
 function collectTilesetGlbRefs(node: unknown, parentTransform: Mat4, out: TilesetGlbRef[]): void {
   if (!node || typeof node !== 'object') return;
   const item = node as {
@@ -255,12 +265,56 @@ async function detectCompanionTransform(glbPath: string): Promise<Mat4 | undefin
     if (!doc?.root) return undefined;
     const refs: TilesetGlbRef[] = [];
     collectTilesetGlbRefs(doc.root, IDENTITY_MAT4, refs);
-    const matched = refs.find(ref => basename(ref.uri).toLowerCase() === glbName);
+    const matched = refs.find(ref => basename(relativeTilePath(ref.uri) ?? '').toLowerCase() === glbName);
     if (matched) return matched.transform;
     const rootTransform = asMat4((doc.root as { transform?: unknown }).transform);
     return rootTransform;
   } catch {
     return undefined;
+  }
+}
+
+async function inspectGlbHeader(source: string): Promise<number> {
+  const handle = await open(source, 'r');
+  try {
+    const header = Buffer.alloc(20);
+    if ((await handle.read(header, 0, 20, 0)).bytesRead < 20 || header.toString('ascii', 0, 4) !== 'glTF') return 0;
+    const length = header.readUInt32LE(12);
+    if (length > 32 * 1024 * 1024) throw new HttpBoundaryError(413, 'GLB 描述块过大，无法安全检查');
+    const glb = Buffer.alloc(20 + length);
+    header.copy(glb);
+    if ((await handle.read(glb, 20, length, 20)).bytesRead !== length) throw new HttpBoundaryError(422, 'GLB 描述块不完整');
+    return inspectGlbSpzWasmBytes(glb);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function tileInWorker(source: string, extension: string, bytes: number, options: TilingOptions, signal: AbortSignal,
+  timeoutMs = 30 * 60 * 1000) {
+  signal.throwIfAborted();
+  const entry = process.env.CESIUM_MODEL_CONVERTER_ROOT
+    ? join(process.env.CESIUM_MODEL_CONVERTER_ROOT, 'server', 'gaussianSplatWorker.mjs')
+    : new URL('./gaussianSplatWorker.mjs', import.meta.url);
+  const worker = new Worker(entry, {
+    workerData: { source, extension, bytes, options, limit: GAUSSIAN_SPLAT_LIMITS.maxUploadBytes },
+    execArgv: ['--experimental-strip-types', '--no-warnings'],
+  });
+  let cancel: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<TilingResult['stats']>((resolve, reject) => {
+      timer = setTimeout(() => reject(new HttpBoundaryError(504, '高斯切片超时，请分区导入后重试')), timeoutMs);
+      cancel = () => reject(new HttpBoundaryError(499, '高斯导入已取消'));
+      signal.addEventListener('abort', cancel, { once: true });
+      worker.once('message', result => result.stats ? resolve(result.stats) : reject(new HttpBoundaryError(422, result.error)));
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('高斯切片进程意外退出')));
+    });
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+    await worker.terminate();
   }
 }
 
@@ -289,6 +343,7 @@ function inspectGlbSpzWasmBytes(glb: Buffer): number {
 function inspectTilesetDocument(doc: Record<string, unknown>): {
   hasGaussianExt: boolean;
   georeferenced: boolean;
+  anchorOrigin?: [number, number, number];
   tileCount: number;
 } {
   const ext = (doc.extensions as Record<string, unknown> | undefined)?.['3DTILES_content_gltf'] as
@@ -311,7 +366,16 @@ function inspectTilesetDocument(doc: Record<string, unknown>): {
   } else if (Array.isArray(sphere) && sphere.length === 4) {
     centerDist = Math.hypot(sphere[0], sphere[1], sphere[2]);
   }
-  const georeferenced = Boolean(region?.length === 6) || centerDist > 1_000_000;
+  const georeferenced = Boolean(region?.length === 6 && region.every(Number.isFinite)) || likelyEarthCentered(centerDist);
+  let anchorOrigin: [number, number, number] | undefined;
+  if (!georeferenced && centerDist > 2048) {
+    const [x, y, z] = box ?? sphere ?? [0, 0, 0];
+    const matrix = asMat4(transform) ?? IDENTITY_MAT4;
+    anchorOrigin = [0, 0, 0];
+    for (let row = 0; row < 3; row++) {
+      anchorOrigin[row] = matrix[row]*x + matrix[row+4]*y + matrix[row+8]*z + matrix[row+12];
+    }
+  }
 
   let tileCount = 0;
   const walk = (node: unknown) => {
@@ -323,7 +387,7 @@ function inspectTilesetDocument(doc: Record<string, unknown>): {
   };
   walk(root);
 
-  return { hasGaussianExt, georeferenced, tileCount: Math.max(1, tileCount) };
+  return { hasGaussianExt, georeferenced, anchorOrigin, tileCount: Math.max(1, tileCount) };
 }
 
 /** Independent Gaussian Splatting middleware. Never modifies existing project-data/records or management.sqlite. */
@@ -332,7 +396,8 @@ export function createGaussianSplatsMiddleware(options: Options) {
   const indexPath = join(root, 'records.json');
   const datasetsRoot = join(root, 'datasets');
   let queue: Promise<unknown> = Promise.resolve();
-  let busy = false;
+  let stage: 'idle' | 'uploading' | 'tiling' | 'saving' = 'idle';
+  const busy = () => stage !== 'idle';
 
   function serialize<T>(task: () => Promise<T>): Promise<T> {
     const run = queue.catch(() => undefined).then(task);
@@ -345,23 +410,44 @@ export function createGaussianSplatsMiddleware(options: Options) {
       const content = await readFile(indexPath, 'utf8');
       const parsed = JSON.parse(content) as Partial<GaussianSplatListResponse>;
       if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.records)) {
-        return { version: 1, records: [] };
+        throw new Error('不支持的索引格式');
       }
-      return { version: 1, records: parsed.records };
+      const seen = new Set<string>();
+      for (const item of parsed.records) {
+        if (item?.version !== 1 || typeof item.id !== 'string' || !VALID_ID.test(item.id) || seen.has(item.id)
+            || !['upload', 'local-tileset', 'remote-tileset'].includes(item.sourceKind)
+            || typeof item.tilesetUrl !== 'string' || !item.stats || !item.transform || !Number.isFinite(Date.parse(item.updatedAt))) {
+          throw new Error('高斯泼溅记录不完整');
+        }
+        seen.add(item.id);
+      }
+      return { ...parsed, version: 1, records: parsed.records };
     } catch (error) {
       if (isMissing(error)) return { version: 1, records: [] };
-      throw new HttpBoundaryError(500, '高斯泼溅索引文件无法读取，原数据已保留');
+      throw new HttpBoundaryError(422, '高斯泼溅索引文件无法读取或版本不兼容，原数据已保留');
     }
   }
 
-  async function writeIndex(doc: GaussianSplatListResponse): Promise<void> {
-    await mkdir(root, { recursive: true });
-    await atomicWriteJson(indexPath, doc);
+  // Share the in-flight read between tile requests, never across a queued mutation.
+  let pendingRead: { barrier: Promise<unknown>; result: Promise<GaussianSplatListResponse> } | undefined;
+  function currentIndex() {
+    if (pendingRead?.barrier === queue) return pendingRead.result;
+    const result = queue.catch(() => undefined).then(readIndex).finally(() => {
+      if (pendingRead?.result === result) pendingRead = undefined;
+    });
+    pendingRead = { barrier: queue, result };
+    return result;
   }
 
   function authorize(request: IncomingMessage, optionsAuth: { write?: boolean; localFilesystem?: boolean } = {}): void {
     const actor = managementActor(request);
-    if (!actor) return; // Standalone local host mode (same contract as projectLibrary.ts).
+    if (!actor) {
+      if (options.requireActor) throw new HttpBoundaryError(401, '请先登录');
+      return;
+    }
+    if (optionsAuth.write && !actor.permissions.includes('resource')) {
+      throw new HttpBoundaryError(403, '当前账户没有模型资源修改权限');
+    }
     if (actor.taskIds !== undefined || !actor.permissions.includes('models')) {
       throw new HttpBoundaryError(403, '当前账户没有模型资源访问权限');
     }
@@ -371,7 +457,10 @@ export function createGaussianSplatsMiddleware(options: Options) {
   }
 
   async function ingestSingleFile(params: {
-    fileBuffer: Buffer;
+    source: string;
+    bytes: number;
+    signal: AbortSignal;
+    writeIndex: (doc: GaussianSplatListResponse) => Promise<void>;
     originalName: string;
     extension: string;
     shDegree?: 0 | 1 | 2 | 3;
@@ -381,54 +470,55 @@ export function createGaussianSplatsMiddleware(options: Options) {
     placementMode?: GaussianSplatPlacementMode;
     transform?: Partial<GaussianSplatTransform>;
   }): Promise<GaussianSplatRecord> {
-    const parsed = parseGaussianSource(params.fileBuffer, params.extension);
+    params.signal.throwIfAborted();
     const id = `gs_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
     const datasetDir = join(datasetsRoot, id);
-    await mkdir(datasetDir, { recursive: true });
-
-    let tiled;
+    await mkdir(datasetsRoot, { recursive: true });
+    await mkdir(datasetDir);
     try {
-      tiled = await tileGaussianSplat(parsed, {
+      stage = 'tiling';
+      const stats = await tileInWorker(params.source, params.extension, params.bytes, {
         outputDir: datasetDir,
         maxShDegree: params.shDegree,
         maxPointsPerTile: params.maxPoints,
         maxTileWasmBytes: GAUSSIAN_SPLAT_LIMITS.maxTileWasmBytes,
         upAxis: params.upAxis,
         rootTransform: params.rootTransform,
+        preserveNative: params.placementMode === 'native',
+      }, params.signal, options.tileTimeoutMs);
+      stage = 'saving';
+      const now = new Date().toISOString();
+      const record: GaussianSplatRecord = {
+        version: 1,
+        id,
+        name: sanitizeName(params.originalName.replace(/\.[^.]+$/, ''), '高斯泼溅模型'),
+        sourceKind: 'upload',
+        tilesetUrl: `/__gaussian-splats/files/${id}/tileset.json`,
+        visible: true,
+        placementMode: stats.georeferenced ? 'native' : params.placementMode ?? 'mapPick',
+        upAxis: params.upAxis,
+        maximumScreenSpaceError: GAUSSIAN_SPLAT_LIMITS.defaultSse,
+        transform: normalizeTransform(params.transform, defaultGaussianSplatTransform()),
+        stats: { ...stats, sourceBytes: params.bytes },
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await serialize(async () => {
+        const doc = await readIndex();
+        if (doc.records.length >= GAUSSIAN_SPLAT_LIMITS.maxRecordCount) {
+          throw new HttpBoundaryError(400, `高斯泼溅记录已达上限（${GAUSSIAN_SPLAT_LIMITS.maxRecordCount}）`);
+        }
+        doc.records.push(record);
+        await params.writeIndex(doc);
       });
+
+      return record;
     } catch (error) {
-      await rm(datasetDir, { recursive: true, force: true }).catch(() => undefined);
+      // This invocation exclusively created the directory. Never touch mounted datasets.
+      await rm(datasetDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
       throw error;
     }
-
-    const now = new Date().toISOString();
-    const defaultPlacement: GaussianSplatPlacementMode = tiled.stats.georeferenced ? 'native' : 'mapPick';
-    const record: GaussianSplatRecord = {
-      version: 1,
-      id,
-      name: sanitizeName(params.originalName.replace(/\.[^.]+$/, ''), '高斯泼溅模型'),
-      sourceKind: 'upload',
-      tilesetUrl: `/__gaussian-splats/files/${id}/tileset.json`,
-      visible: true,
-      placementMode: params.placementMode ?? defaultPlacement,
-      upAxis: params.upAxis,
-      maximumScreenSpaceError: GAUSSIAN_SPLAT_LIMITS.defaultSse,
-      transform: normalizeTransform(params.transform, defaultGaussianSplatTransform()),
-      stats: { ...tiled.stats, sourceBytes: params.fileBuffer.length },
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    await serialize(async () => {
-      const doc = await readIndex();
-      if (doc.records.length >= GAUSSIAN_SPLAT_LIMITS.maxRecordCount) {
-        throw new HttpBoundaryError(400, `高斯泼溅记录已达上限（${GAUSSIAN_SPLAT_LIMITS.maxRecordCount}）`);
-      }
-      doc.records.push(record);
-      await writeIndex(doc);
-    });
-
-    return record;
   }
 
   async function serveStaticFile(filePath: string, rootDir: string, method: string, response: ServerResponse): Promise<void> {
@@ -467,13 +557,42 @@ export function createGaussianSplatsMiddleware(options: Options) {
     try {
       assertSameOrigin(request);
       const method = request.method ?? 'GET';
+      const original = managementActor(request);
+      const expectedActor = request.headers['x-cesium-expected-actor'];
+      if (expectedActor !== undefined && (!original || expectedActor !== encodeURIComponent(original.id))) {
+        throw new HttpBoundaryError(403, '账户已切换，请刷新页面');
+      }
+      const controller = new AbortController();
+      response.once('close', () => { if (!response.writableFinished) controller.abort(); });
+      const signal = controller.signal;
+      const check = (write = false) => {
+        signal.throwIfAborted();
+        if (original) {
+          let actor;
+          try { actor = revalidateManagementActor(request); } catch { throw new HttpBoundaryError(403, '登录状态已变化'); }
+          if ((!actor && options.requireActor) || (actor && (actor.id !== original.id || actor.authMode !== original.authMode))) {
+            throw new HttpBoundaryError(403, '登录状态已变化');
+          }
+        }
+        authorize(request, { write, localFilesystem: url.pathname === '/__gaussian-splats/import-local' });
+      };
+      const writeIndex = (doc: GaussianSplatListResponse) => atomicWriteJson(indexPath, doc, () => check(true));
+      const match = (item: GaussianSplatRecord) => {
+        const expected = request.headers['if-match'];
+        if (expected !== undefined && expected !== `"${item.updatedAt}"`) {
+          throw new HttpBoundaryError(409, '高斯资料已更新，请刷新后重试');
+        }
+      };
+      const publicRecord = (record: GaussianSplatRecord) =>
+        managementActor(request)?.permissions.includes('admin') === false ? { ...record, localPath: undefined } : record;
 
       // GET /__gaussian-splats/status
       if (url.pathname === '/__gaussian-splats/status' && method === 'GET') {
         authorize(request);
         return privateJson(response, 200, {
           ok: true,
-          busy,
+          busy: busy(),
+          stage,
           formats: ['glb', 'spz', 'ply', 'splat', 'tileset.json'],
           maxUploadBytes: GAUSSIAN_SPLAT_LIMITS.maxUploadBytes,
           wasmSafeTileBudgetMB: Math.round(GAUSSIAN_SPLAT_LIMITS.maxTileWasmBytes / (1024 * 1024)),
@@ -483,8 +602,9 @@ export function createGaussianSplatsMiddleware(options: Options) {
       // GET /__gaussian-splats/records
       if (url.pathname === '/__gaussian-splats/records' && method === 'GET') {
         authorize(request);
-        const doc = await serialize(() => readIndex());
-        return privateJson(response, 200, doc);
+        const doc = await currentIndex();
+        check();
+        return privateJson(response, 200, { ...doc, records: doc.records.map(publicRecord) });
       }
 
       // POST /__gaussian-splats/import (upload .glb / .spz / .ply / .splat)
@@ -493,7 +613,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
         if (request.headers['x-cesium-library'] !== '1') {
           throw new HttpBoundaryError(403, '缺少同源业务请求标识');
         }
-        if (busy) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
+        if (busy()) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
         const originalName = sanitizeName(url.searchParams.get('name') ?? 'splat.glb', 'splat.glb');
         const extension = extname(originalName).toLowerCase().replace(/^\./, '');
         if (!SUPPORTED_EXTENSIONS.has(extension)) {
@@ -503,15 +623,16 @@ export function createGaussianSplatsMiddleware(options: Options) {
         const upAxis = parseUpAxis(url.searchParams.get('upAxis'));
         const maxPoints = parseMaxPoints(url.searchParams.get('maxPoints'));
 
-        busy = true;
         const tempDir = join(root, '.tmp');
-        await mkdir(tempDir, { recursive: true });
         const tempFile = join(tempDir, `${randomUUID()}.${extension}`);
+        stage = 'uploading';
         try {
-          await receiveUploadToFile(request, tempFile);
-          const buffer = await readFile(tempFile);
+          await mkdir(tempDir, { recursive: true });
+          const bytes = await receiveUploadToFile(request, tempFile);
+          check(true);
           const record = await ingestSingleFile({
-            fileBuffer: buffer,
+            source: tempFile, bytes, signal, writeIndex,
+            placementMode: parsePlacementMode(url.searchParams.get('placementMode'), 'mapPick'),
             originalName,
             extension,
             shDegree,
@@ -520,7 +641,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
           });
           return privateJson(response, 200, { ok: true, record });
         } finally {
-          busy = false;
+          stage = 'idle';
           await rm(tempFile, { force: true }).catch(() => undefined);
         }
       }
@@ -559,16 +680,16 @@ export function createGaussianSplatsMiddleware(options: Options) {
           if (targetStat.size > GAUSSIAN_SPLAT_LIMITS.maxUploadBytes) {
             throw new HttpBoundaryError(413, '文件超过 2GB 处理限制');
           }
-          if (busy) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
+          if (busy()) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
           const shDegree = parseOptionalShDegree(body.shDegree);
           const upAxis = parseUpAxis(body.upAxis);
           const maxPoints = parseMaxPoints(body.maxPoints);
-          busy = true;
+          stage = 'tiling';
           try {
-            const buffer = await readFile(targetPath);
             const companionTransform = ext === 'glb' ? await detectCompanionTransform(targetPath) : undefined;
             const record = await ingestSingleFile({
-              fileBuffer: buffer,
+              source: targetPath, bytes: targetStat.size, signal, writeIndex,
+              placementMode: parsePlacementMode(body.placementMode, 'mapPick'),
               originalName: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : basename(targetPath),
               extension: ext,
               shDegree,
@@ -579,10 +700,10 @@ export function createGaussianSplatsMiddleware(options: Options) {
             return privateJson(response, 200, {
               ok: true,
               record,
-              warning: companionTransform ? '已自动读取同目录 tileset.json 的地理配准矩阵，原位精准加载。' : undefined,
+              warning: companionTransform && record.stats.georeferenced ? '已自动读取同目录 tileset.json 的地理配准矩阵，原位精准加载。' : undefined,
             });
           } finally {
-            busy = false;
+            stage = 'idle';
           }
         }
 
@@ -610,38 +731,39 @@ export function createGaussianSplatsMiddleware(options: Options) {
         // slice it into safe tiles while preserving the exact original root.transform georeferencing!
         const glbRefs: TilesetGlbRef[] = [];
         collectTilesetGlbRefs(tilesetDoc.root, IDENTITY_MAT4, glbRefs);
-        if (glbRefs.length === 1) {
-          const singleGlbPath = resolve(canonicalRoot, glbRefs[0].uri);
+        const relativeGlb = glbRefs.length === 1 ? relativeTilePath(glbRefs[0].uri) : undefined;
+        if (relativeGlb) {
+          const singleGlbPath = resolve(canonicalRoot, relativeGlb);
           if (inside(canonicalRoot, singleGlbPath)) {
-            try {
-              const singleBuf = await readFile(singleGlbPath);
-              if (inspectGlbSpzWasmBytes(singleBuf) > 1.4 * 1024 * 1024 * 1024) {
-                if (busy) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
-                const shDegree = parseOptionalShDegree(body.shDegree);
-                const upAxis = parseUpAxis(body.upAxis);
-                const maxPoints = parseMaxPoints(body.maxPoints);
-                busy = true;
-                try {
-                  const record = await ingestSingleFile({
-                    fileBuffer: singleBuf,
-                    originalName: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : basename(canonicalRoot),
-                    extension: 'glb',
-                    shDegree,
-                    upAxis,
-                    maxPoints,
-                    rootTransform: glbRefs[0].transform,
-                  });
-                  return privateJson(response, 200, {
-                    ok: true,
-                    record,
-                    warning: '检测到原 tileset.json 包含超大单瓦片 SPZ，已自动保留原地理坐标并切分为安全小瓦片。',
-                  });
-                } finally {
-                  busy = false;
-                }
+            const actualGlb = await realpath(singleGlbPath);
+            if (!inside(canonicalRoot, actualGlb)) throw new HttpBoundaryError(400, '瓦片超出挂载目录');
+            if (await inspectGlbHeader(actualGlb) > 1.4 * 1024 * 1024 * 1024) {
+              const { size } = await lstat(actualGlb);
+              if (size > GAUSSIAN_SPLAT_LIMITS.maxUploadBytes) throw new HttpBoundaryError(413, '文件超过 2GB 处理限制');
+              if (busy()) throw new HttpBoundaryError(429, '当前已有高斯泼溅切片任务正在执行，请稍候');
+              const shDegree = parseOptionalShDegree(body.shDegree);
+              const upAxis = parseUpAxis(body.upAxis);
+              const maxPoints = parseMaxPoints(body.maxPoints);
+              stage = 'tiling';
+              try {
+                const record = await ingestSingleFile({
+                  source: actualGlb, bytes: size, signal, writeIndex,
+                  placementMode: parsePlacementMode(body.placementMode, 'mapPick'),
+                  originalName: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : basename(canonicalRoot),
+                  extension: 'glb',
+                  shDegree,
+                  upAxis,
+                  maxPoints,
+                  rootTransform: glbRefs[0].transform,
+                });
+                return privateJson(response, 200, {
+                  ok: true,
+                  record,
+                  warning: '检测到原 tileset.json 包含超大单瓦片 SPZ，已自动保留原地理坐标并切分为安全小瓦片。',
+                });
+              } finally {
+                stage = 'idle';
               }
-            } catch (error) {
-              if (error instanceof HttpBoundaryError) throw error;
             }
           }
         }
@@ -658,7 +780,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
           tilesetUrl: `/__gaussian-splats/files/${id}/${entryRel.split('/').map(encodeURIComponent).join('/')}`,
           localPath: canonicalRoot,
           visible: true,
-          placementMode: inspected.georeferenced ? 'native' : 'mapPick',
+          placementMode: inspected.georeferenced ? 'native' : parsePlacementMode(body.placementMode, 'mapPick'),
           upAxis: 'source',
           maximumScreenSpaceError: GAUSSIAN_SPLAT_LIMITS.defaultSse,
           transform: defaultGaussianSplatTransform(),
@@ -672,6 +794,8 @@ export function createGaussianSplatsMiddleware(options: Options) {
             sourceFormat: 'tileset',
             sourceBytes: Buffer.byteLength(tilesetRaw, 'utf8'),
             georeferenced: inspected.georeferenced,
+            anchorOrigin: inspected.anchorOrigin,
+            preserveNative: body.placementMode === 'native' || undefined,
           },
           createdAt: now,
           updatedAt: now,
@@ -768,6 +892,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
             const index = doc.records.findIndex(item => item.id === id);
             if (index < 0) throw new HttpBoundaryError(404, '高斯泼溅记录不存在');
             const current = doc.records[index];
+            match(current);
             const nextRecord: GaussianSplatRecord = {
               ...current,
               name: typeof patch.name === 'string' ? sanitizeName(patch.name, current.name) : current.name,
@@ -785,13 +910,13 @@ export function createGaussianSplatsMiddleware(options: Options) {
               photogrammetryEditor: patch.photogrammetryEditor !== undefined
                 ? normalizePhotogrammetryEditor(patch.photogrammetryEditor)
                 : current.photogrammetryEditor,
-              updatedAt: new Date().toISOString(),
+              updatedAt: new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString(),
             };
             doc.records[index] = nextRecord;
             await writeIndex(doc);
             return nextRecord;
           });
-          return privateJson(response, 200, { ok: true, record: updated });
+          return privateJson(response, 200, { ok: true, record: publicRecord(updated) });
         }
         if (method === 'DELETE') {
           authorize(request, { write: true });
@@ -802,6 +927,7 @@ export function createGaussianSplatsMiddleware(options: Options) {
             const doc = await readIndex();
             const index = doc.records.findIndex(item => item.id === id);
             if (index < 0) throw new HttpBoundaryError(404, '高斯泼溅记录不存在');
+            match(doc.records[index]);
             const [item] = doc.records.splice(index, 1);
             await writeIndex(doc);
             return item;
@@ -826,7 +952,8 @@ export function createGaussianSplatsMiddleware(options: Options) {
         const id = decodeURIComponent(fileMatch[1]);
         if (!VALID_ID.test(id)) throw new HttpBoundaryError(404, '文件不存在');
         const relPath = decodeRelativeSegments(fileMatch[2]);
-        const doc = await serialize(() => readIndex());
+        const doc = await currentIndex();
+        check();
         const record = doc.records.find(item => item.id === id);
         if (!record) throw new HttpBoundaryError(404, '高斯泼溅记录不存在');
 
@@ -905,7 +1032,7 @@ export function gaussianSplatsPlugin(): Plugin {
   let root = process.cwd();
   const mount = (server: { middlewares: { use: (handler: ReturnType<typeof createGaussianSplatsMiddleware>['middleware']) => void } }) => {
     const storageRoot = process.env.CESIUM_DATA_DIR || join(root, 'project-data');
-    server.middlewares.use(createGaussianSplatsMiddleware({ storageRoot }).middleware);
+    server.middlewares.use(createGaussianSplatsMiddleware({ storageRoot, requireActor: true }).middleware);
   };
   return {
     name: 'gaussian-splats',

@@ -106,7 +106,7 @@ function fixture(onAction = () => false) {
   const header = doc.createElement('header'); header.className = 'app-header';
   const nav = doc.createElement('nav'); nav.className = 'tabs'; nav.setAttribute('aria-label', '原功能菜单');
   shell.append(header); header.append(nav);
-  const ids = ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'underground-pipelines', 'machinery', 'rail-safety', 'tiles', 'gis', 'videoar', 'live-cameras', 'markup', 'report'];
+  const ids = ['overview', 'sandtable', 'cad', 'models', 'temporary-works', 'underground-pipelines', 'machinery', 'rail-safety', 'tiles', 'gaussian-splats', 'gis', 'videoar', 'live-cameras', 'markup', 'report'];
   const tabs = new Map(ids.map(id => {
     const button = doc.createElement('button'); button.className = id === 'cad' ? 'tab active' : 'tab'; button.dataset.tab = id; button.textContent = id;
     nav.append(button); return [id, button];
@@ -134,7 +134,7 @@ test('installer moves original nodes once, preserves listeners and fully restore
   const f = fixture();
   try {
     assert.equal(f.nav.parentElement, f.shell);
-    assert.equal(f.nav.querySelectorAll('.tab').length, 14);
+    assert.equal(f.nav.querySelectorAll('.tab').length, 15);
     for (const [id, original] of f.tabs) assert.equal(f.nav.querySelector(`[data-tab="${id}"]`), original);
     assert.equal(installFunctionCenters(f.nav, { onAction: () => true }), f.controller);
     assert.equal(f.nav.querySelectorAll('details').length, 6);
@@ -211,6 +211,26 @@ test('an external directory action clears a conflicting search and reveals its c
     assert.equal(f.action('display').parentElement.hidden, false);
     assert.equal(f.action('display').getAttribute('aria-current'), 'page');
     assert.equal(f.current.textContent, '当前：对象目录与显示');
+  } finally { f.cleanup(); }
+});
+
+test('Gaussian search respects navigation guards, then opens and leaves the original panel', async () => {
+  const f = fixture();
+  try {
+    f.search.value = '高斯 泼溅'; f.search.fire('input');
+    const target = f.tabs.get('gaussian-splats');
+    assert.equal(target.parentElement.hidden, false);
+    f.block(true);
+    f.search.fire('keydown', { key: 'Enter' }); await settle();
+    assert.equal(f.current.textContent, '当前：CAD 图纸');
+    f.block(false);
+    f.search.fire('keydown', { key: 'Enter' }); await settle();
+    assert.equal(f.current.textContent, '当前：高斯泼溅');
+    assert.equal(target.classList.contains('active'), true);
+    f.tabs.get('tiles').click(); await settle();
+    assert.equal(target.classList.contains('active'), false);
+    assert.equal(f.search.value, '');
+    assert.equal(f.clicks(), 3);
   } finally { f.cleanup(); }
 });
 

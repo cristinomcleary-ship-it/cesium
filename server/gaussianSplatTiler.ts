@@ -1,5 +1,6 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { freemem } from 'node:os';
 import { join } from 'node:path';
 import type { GaussianSplatStats, GaussianSplatUpAxis } from '../src/gaussianSplats/types.ts';
 
@@ -48,6 +49,7 @@ export type ParsedSpz = {
   flags: number;
   /** Uncompressed raw SPZ buffer starting at 16-byte header. */
   raw: Buffer;
+  sourceOrigin?: [number, number, number];
   /** glTF node matrix (column-major 4x4) from source GLB if present. */
   nodeMatrix: Mat4;
   sourceFormat: 'glb' | 'spz' | 'ply' | 'splat';
@@ -65,6 +67,7 @@ export type TilingOptions = {
   upAxis?: GaussianSplatUpAxis;
   /** Optional 3D Tiles root.transform (column-major 4x4) preserved from a companion tileset.json. */
   rootTransform?: Mat4;
+  preserveNative?: boolean;
 };
 
 export type TilingResult = {
@@ -96,10 +99,53 @@ function readSigned24(buf: Buffer, offset: number): number {
 }
 
 function writeSigned24(buf: Buffer, offset: number, value: number): void {
-  const clamped = Math.max(-8_388_608, Math.min(8_388_607, Math.round(value)));
+  const clamped = Math.round(value);
+  if (!Number.isFinite(clamped) || clamped < -8_388_608 || clamped > 8_388_607) {
+    throw new Error('坐标超出 SPZ 编码范围，请分区导入');
+  }
   buf[offset] = clamped & 0xff;
   buf[offset + 1] = (clamped >> 8) & 0xff;
   buf[offset + 2] = (clamped >> 16) & 0xff;
+}
+
+// Leave room for the host, the partition arrays and a tile being compressed.
+function rawBudget(): number {
+  return Math.max(1, Math.min(2 ** 31, Math.floor((freemem() - 256 * 1024 ** 2) / 2.5)));
+}
+
+function checkCapacity(bytes: number): void {
+  if (bytes > rawBudget()) throw new Error('高斯切片预计内存不足，请分区导入或释放内存后重试');
+}
+
+type XYZ = [number, number, number];
+function positionEncoding(count: number, at: (i: number) => XYZ) {
+  const min: XYZ = [Infinity, Infinity, Infinity];
+  const max: XYZ = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < count; i++) {
+    const point = at(i);
+    for (let k = 0; k < 3; k++) {
+      if (!Number.isFinite(point[k])) throw new Error('高斯点坐标必须为有限数值');
+      min[k] = Math.min(min[k], point[k]);
+      max[k] = Math.max(max[k], point[k]);
+    }
+  }
+  const origin: XYZ = [0, 0, 0];
+  let extent = 0;
+  for (let k = 0; k < 3; k++) {
+    if (Math.max(Math.abs(min[k]), Math.abs(max[k])) * 4096 > 8_388_607) {
+      origin[k] = min[k] / 2 + max[k] / 2;
+    }
+    extent = Math.max(extent, max[k] - origin[k], origin[k] - min[k]);
+  }
+  let fractionalBits = 12;
+  while (fractionalBits > 0 && extent * (1 << fractionalBits) > 8_388_607) fractionalBits--;
+  if (extent > 8_388_607) throw new Error('高斯点跨度超出 SPZ 编码范围，请分区导入');
+  return { origin, fractionalBits };
+}
+
+// Only consider a declared transform or a 3D Tiles volume, never raw PLY/SPLAT magnitudes.
+export function likelyEarthCentered(radius: number): boolean {
+  return radius >= 6_300_000 && radius <= 6_500_000;
 }
 
 function isGzip(buf: Buffer): boolean {
@@ -117,6 +163,7 @@ function parseRawSpz(raw: Buffer, nodeMatrix: Mat4, sourceFormat: ParsedSpz['sou
   const shDegree = raw[12];
   if (shDegree > 3) throw new Error(`不支持的球谐阶数：${shDegree}`);
   const fractionalBits = raw[13];
+  if (fractionalBits > 30) throw new Error('SPZ 坐标精度参数无效');
   const flags = raw[14];
   const rotBytes = version === 3 ? 4 : 3;
   const shBytes = SH_FLOATS_BY_DEGREE[shDegree];
@@ -137,7 +184,7 @@ function parseRawSpz(raw: Buffer, nodeMatrix: Mat4, sourceFormat: ParsedSpz['sou
 }
 
 export function parseSpzBuffer(input: Buffer, nodeMatrix: Mat4 = IDENTITY_MAT4, sourceFormat: ParsedSpz['sourceFormat'] = 'spz'): ParsedSpz {
-  const raw = isGzip(input) ? gunzipSync(input) : input;
+  const raw = isGzip(input) ? gunzipSync(input, { maxOutputLength: rawBudget() }) : input;
   return parseRawSpz(raw, nodeMatrix, sourceFormat);
 }
 
@@ -148,6 +195,7 @@ export function parseGaussianGlbBuffer(glb: Buffer): ParsedSpz {
   const glbVersion = glb.readUInt32LE(4);
   if (glbVersion !== 2) throw new Error(`不支持的 GLB 版本：${glbVersion}`);
   const jsonLength = glb.readUInt32LE(12);
+  if (jsonLength > 32 * 1024 * 1024) throw new Error('GLB 描述块过大，无法安全检查');
   const jsonType = glb.readUInt32LE(16);
   if (jsonType !== 0x4e4f534a || 20 + jsonLength > glb.length) throw new Error('GLB JSON 块结构无效');
   const gltf = JSON.parse(glb.subarray(20, 20 + jsonLength).toString('utf8')) as {
@@ -233,13 +281,14 @@ function readPlyScalar(buf: Buffer, offset: number, type: string): number {
 export function parseGaussianPlyBuffer(ply: Buffer): ParsedSpz {
   const headerEndMarker = Buffer.from('end_header\n');
   const headerEndCrlf = Buffer.from('end_header\r\n');
-  let headerEnd = ply.indexOf(headerEndMarker);
+  const prefix = ply.subarray(0, 1024 * 1024);
+  let headerEnd = prefix.indexOf(headerEndMarker);
   let dataOffset = headerEnd >= 0 ? headerEnd + headerEndMarker.length : -1;
   if (headerEnd < 0) {
-    headerEnd = ply.indexOf(headerEndCrlf);
+    headerEnd = prefix.indexOf(headerEndCrlf);
     dataOffset = headerEnd >= 0 ? headerEnd + headerEndCrlf.length : -1;
   }
-  if (headerEnd < 0 || dataOffset < 0) throw new Error('PLY 文件头格式无效（缺少 end_header）');
+  if (headerEnd < 0 || dataOffset < 0) throw new Error('PLY 文件头格式无效（缺少 end_header 或超过 1 MiB）');
 
   const headerText = ply.subarray(0, headerEnd).toString('ascii');
   const lines = headerText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -291,19 +340,15 @@ export function parseGaussianPlyBuffer(ply: Buffer): ParsedSpz {
   const pRest: PlyProperty[] = [];
   for (let i = 0; i < shFloats; i++) pRest.push(props.get(`f_rest_${i}`)!);
 
-  // Choose fractionalBits so coordinates fit within signed 24-bit integer range.
-  let maxAbs = 1;
-  for (let i = 0; i < numPoints; i++) {
+  checkCapacity(16 + numPoints * (19 + shFloats));
+  const { origin, fractionalBits } = positionEncoding(numPoints, i => {
     const base = dataOffset + i * stride;
-    const x = Math.abs(readPlyScalar(ply, base + px.offset, px.type));
-    const y = Math.abs(readPlyScalar(ply, base + py.offset, py.type));
-    const z = Math.abs(readPlyScalar(ply, base + pz.offset, pz.type));
-    if (x > maxAbs) maxAbs = x;
-    if (y > maxAbs) maxAbs = y;
-    if (z > maxAbs) maxAbs = z;
-  }
-  let fractionalBits = 12;
-  while (fractionalBits > 0 && maxAbs * (1 << fractionalBits) > 8_300_000) fractionalBits -= 1;
+    return [
+      readPlyScalar(ply, base + px.offset, px.type),
+      readPlyScalar(ply, base + py.offset, py.type),
+      readPlyScalar(ply, base + pz.offset, pz.type),
+    ];
+  });
   const posScale = 1 << fractionalBits;
 
   const rotBytes = 3; // SPZ v2
@@ -328,9 +373,9 @@ export function parseGaussianPlyBuffer(ply: Buffer): ParsedSpz {
     const x = readPlyScalar(ply, base + px.offset, px.type);
     const y = readPlyScalar(ply, base + py.offset, py.type);
     const z = readPlyScalar(ply, base + pz.offset, pz.type);
-    writeSigned24(raw, posBase + i * 9, x * posScale);
-    writeSigned24(raw, posBase + i * 9 + 3, y * posScale);
-    writeSigned24(raw, posBase + i * 9 + 6, z * posScale);
+    writeSigned24(raw, posBase + i * 9, (x - origin[0]) * posScale);
+    writeSigned24(raw, posBase + i * 9 + 3, (y - origin[1]) * posScale);
+    writeSigned24(raw, posBase + i * 9 + 6, (z - origin[2]) * posScale);
 
     const opacityLogit = pOp ? readPlyScalar(ply, base + pOp.offset, pOp.type) : 4.0;
     const alpha = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, opacityLogit))));
@@ -372,7 +417,7 @@ export function parseGaussianPlyBuffer(ply: Buffer): ParsedSpz {
     }
   }
 
-  return parseRawSpz(raw, Y_DOWN_TO_Y_UP_MAT4, 'ply');
+  return { ...parseRawSpz(raw, Y_DOWN_TO_Y_UP_MAT4, 'ply'), sourceOrigin: origin };
 }
 
 /** Parse classic antimatter15 .splat format (32 bytes per point) into SPZ v2. */
@@ -381,13 +426,9 @@ export function parseSplatBuffer(buf: Buffer): ParsedSpz {
     throw new Error('无效的 .splat 文件（文件长度必须是 32 字节的整数倍）');
   }
   const numPoints = buf.length / 32;
-  let maxAbs = 1;
-  for (let i = 0; i < numPoints; i++) {
-    const off = i * 32;
-    maxAbs = Math.max(maxAbs, Math.abs(buf.readFloatLE(off)), Math.abs(buf.readFloatLE(off + 4)), Math.abs(buf.readFloatLE(off + 8)));
-  }
-  let fractionalBits = 12;
-  while (fractionalBits > 0 && maxAbs * (1 << fractionalBits) > 8_300_000) fractionalBits -= 1;
+  checkCapacity(16 + numPoints * 19);
+  const { origin, fractionalBits } = positionEncoding(numPoints, i =>
+    [buf.readFloatLE(i * 32), buf.readFloatLE(i * 32 + 4), buf.readFloatLE(i * 32 + 8)]);
   const posScale = 1 << fractionalBits;
 
   const raw = Buffer.allocUnsafe(16 + numPoints * (9 + 1 + 3 + 3 + 3));
@@ -407,9 +448,9 @@ export function parseSplatBuffer(buf: Buffer): ParsedSpz {
 
   for (let i = 0; i < numPoints; i++) {
     const off = i * 32;
-    writeSigned24(raw, posBase + i * 9, buf.readFloatLE(off) * posScale);
-    writeSigned24(raw, posBase + i * 9 + 3, buf.readFloatLE(off + 4) * posScale);
-    writeSigned24(raw, posBase + i * 9 + 6, buf.readFloatLE(off + 8) * posScale);
+    writeSigned24(raw, posBase + i * 9, (buf.readFloatLE(off) - origin[0]) * posScale);
+    writeSigned24(raw, posBase + i * 9 + 3, (buf.readFloatLE(off + 4) - origin[1]) * posScale);
+    writeSigned24(raw, posBase + i * 9 + 6, (buf.readFloatLE(off + 8) - origin[2]) * posScale);
 
     const sx = Math.log(Math.max(1e-6, buf.readFloatLE(off + 12)));
     const sy = Math.log(Math.max(1e-6, buf.readFloatLE(off + 16)));
@@ -435,7 +476,7 @@ export function parseSplatBuffer(buf: Buffer): ParsedSpz {
     raw[rotBase + i * 3 + 2] = clampByte((rz / norm * sign) * 127.5 + 127.5);
   }
 
-  return parseRawSpz(raw, Y_DOWN_TO_Y_UP_MAT4, 'splat');
+  return { ...parseRawSpz(raw, Y_DOWN_TO_Y_UP_MAT4, 'splat'), sourceOrigin: origin };
 }
 
 export function parseGaussianSource(buffer: Buffer, extension: string): ParsedSpz {
@@ -734,6 +775,7 @@ export async function tileGaussianSplat(parsed: ParsedSpz, options: TilingOption
   const nodeMatrix = resolveNodeMatrix(parsed, options.upAxis);
 
   const n = parsed.numPoints;
+  if (n * 24 + 128 * 1024 ** 2 > freemem()) throw new Error('高斯分块内存不足，请分区导入');
   const invScale = 1 / (1 << parsed.fractionalBits);
   const xs = new Float32Array(n);
   const ys = new Float32Array(n);
@@ -816,12 +858,25 @@ export async function tileGaussianSplat(parsed: ParsedSpz, options: TilingOption
     });
   }
 
-  const rootTransform = options.rootTransform;
-  const transformDist = rootTransform
-    ? Math.hypot(rootTransform[12], rootTransform[13], rootTransform[14])
-    : 0;
-  const rootCenterDist = Math.hypot((rootMinX + rootMaxX) * 0.5, (rootMinY + rootMaxY) * 0.5, (rootMinZ + rootMaxZ) * 0.5);
-  const georeferenced = transformDist > 1_000_000 || rootCenterDist > 1_000_000;
+  const base = options.rootTransform ?? IDENTITY_MAT4;
+  const georeferenced = likelyEarthCentered(Math.hypot(base[12], base[13], base[14]))
+    || (parsed.sourceFormat === 'glb' && likelyEarthCentered(Math.hypot(nodeMatrix[12], nodeMatrix[13], nodeMatrix[14])));
+  let rootTransform = options.rootTransform;
+  if (parsed.sourceOrigin && (options.preserveNative || georeferenced)) {
+    // Keep high bits out of the SPZ payload and float32 vertex coordinates.
+    const [x, y, z] = transformToTileZUp(...parsed.sourceOrigin, nodeMatrix);
+    const matrix = [...base];
+    for (let row = 0; row < 3; row++) matrix[12 + row] += base[row] * x + base[4 + row] * y + base[8 + row] * z;
+    rootTransform = matrix as unknown as Mat4;
+  }
+  // The frontend recenters *after* root.transform. Core bounds stay in tile space
+  // for camera framing, while the placement anchor must include the root matrix.
+  if (rootTransform && !georeferenced && !options.preserveNative) {
+    const [x,y,z] = anchorOrigin;
+    for (let row = 0; row < 3; row++) {
+      anchorOrigin[row] = rootTransform[row]*x + rootTransform[row+4]*y + rootTransform[row+8]*z + rootTransform[row+12];
+    }
+  }
   const diag = Math.hypot(rootMaxX - rootMinX, rootMaxY - rootMinY, rootMaxZ - rootMinZ);
   const rootGeometricError = Math.max(16, Math.round(diag * 0.25));
 
@@ -873,6 +928,9 @@ export async function tileGaussianSplat(parsed: ParsedSpz, options: TilingOption
       coreBounds,
       anchorOrigin,
       georeferenced,
+      preserveNative: options.preserveNative || undefined,
+      sourceOrigin: parsed.sourceOrigin,
+      positionStep: invScale,
     },
   };
 }

@@ -1,14 +1,17 @@
 import { fieldObjectReferences, validateWorkflowFile, workflowCategory } from "./management/railwayWorkflow.ts";
 import { DatabaseSync } from "node:sqlite";
+import { gzip } from "node:zlib";
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { mkdirSync, existsSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync, createReadStream } from "node:fs";
-import { resolve,join,basename,sep,posix } from "node:path";
+import { mkdirSync, existsSync, readFileSync, unlinkSync, statSync, type Stats } from "node:fs";
+import { mkdir, open, rename } from "node:fs/promises";
+import { sendFileStream } from "./httpFile.ts";
+import { resolve,join,basename,posix } from "node:path";
 import type { IncomingMessage,ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { MANAGEMENT_API,MANAGEMENT_COLLECTIONS, type ManagementCollection,type ManagementCommand,type ManagementRecord,type ManagementProject,type ManagementMember,type ManagementSnapshot,type ManagementRole,type ManagementSession,type ManagementFilters } from "../src/managementTypes.ts";
 import { ManagementError,ensure,allow,str,id,ids,num,instant,rolePermissions,applyDomain,type Actor } from "./management/domain.ts";
 import { authorizeRecord,canAccessRecord,authorizeCommand,type RecordSource } from "./management/authorization.ts";
-import { validateEvidenceStorage } from "./management/evidenceStorage.ts";
+import { openEvidenceDownload, validateEvidenceStorage } from "./management/evidenceStorage.ts";
 import { assertEvidenceUnreferenced, machineryDocumentCategory, validateMachineryDocumentRefs, removeEvidenceBytes } from "./management/fileLifecycle.ts";
 import { checklistVersion } from "./management/checkIntegrity.ts";
 import { createManagementEventBridge,readLegacyEvents } from "./management/eventBridge.ts";
@@ -27,12 +30,32 @@ export type ManagementStoreOptions={cookieSecure?:boolean;uploadBudget?:UploadBu
  resolveSpatialReference?:(projectId:string,objectId:string)=>unknown|Promise<unknown>;
  resolveLibraryEvidence?:(projectId:string,recordId:string,fileKey:string)=>LibraryEvidence|undefined|Promise<LibraryEvidence|undefined>};
 type DbRow={data:string};
-import { setManagementActor } from "./management/actorContext.ts";
+import { readLibraryMetadata, setManagementActor } from "./management/actorContext.ts";
+import { createManagementReadViews, type DecodeRecord } from "./management/readViews.ts";
 export { managementActor } from "./management/actorContext.ts";
 const COOKIE="cesium_management_session",SESSION_MS=8*60*60*1000;
 const emptyCollections=()=>Object.fromEntries(MANAGEMENT_COLLECTIONS.map(k=>[k,[]])) as unknown as Record<ManagementCollection,ManagementRecord[]>;
 const hash=(s:string|Buffer)=>createHash("sha256").update(s).digest("hex");
 function output(res:ServerResponse,status:number,value:unknown){if(res.destroyed||res.headersSent)return;res.statusCode=status;res.setHeader("Content-Type","application/json; charset=utf-8");res.setHeader("Cache-Control","no-store");res.end(JSON.stringify(value));}
+/** Retain the full JSON protocol. Only large negotiated responses use the zlib pool. */
+async function sendSnapshot(req: IncomingMessage, res: ServerResponse, value: unknown) {
+ if (res.destroyed || res.headersSent) return;
+ const json = JSON.stringify(value);
+ const acceptsGzip = String(req.headers["accept-encoding"] ?? "").split(",").some(token => {
+  const match = /^\s*gzip\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(token);
+  return !!match && Number(match[1] ?? 1) > 0;
+ });
+ const packed = acceptsGzip && Buffer.byteLength(json) >= 32768
+  ? await new Promise<Buffer | undefined>(done => gzip(json, {level: 1}, (err, bytes) => done(err ? undefined : bytes)))
+  : undefined;
+ if (res.destroyed || res.headersSent) return;
+ res.statusCode = 200;
+ res.setHeader("Content-Type", "application/json; charset=utf-8");
+ res.setHeader("Cache-Control", "private, no-store");
+ res.setHeader("Vary", "Cookie, Accept-Encoding");
+ if (packed) res.setHeader("Content-Encoding", "gzip");
+ res.end(packed ?? json);
+}
 /** Geometry capabilities also govern nested historical records in reports and conflict details.
  * Return a detached public projection; domain reads and persisted resources retain the full value. */
 function withoutUnauthorizedMachinery<T>(value:T,actor?:Actor):T{
@@ -64,9 +87,12 @@ export function createManagementStore(options:ManagementStoreOptions={}){
  const positioning=new PositioningGateway(options.positioningConfig?validatePositioningGatewayConfig(options.positioningConfig):loadPositioningGatewayConfig(),()=>Date.parse(now()));
  const machineryTelemetry=createMachineryTelemetryGateway(options.machineryTelemetryConfig,()=>Date.parse(now()));
  const resolveLibraryEvidence=options.resolveLibraryEvidence||createLibraryEvidenceResolver(libraryRoot,legacyProjectId);
- const db=new DatabaseSync(join(root,"management.sqlite"));db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+ const readOnly=process.env.CESIUM_DESKTOP_READONLY_PREVIEW==="1";
+ const db=new DatabaseSync(join(root,"management.sqlite"),{readOnly});
+ db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+ if(!readOnly)db.exec("PRAGMA journal_mode=WAL;");
  const version=Number((db.prepare("PRAGMA user_version").get() as {user_version:number}).user_version);if(version>1){db.close();throw new ManagementError(500,"SCHEMA_UNSUPPORTED","管理数据库版本比应用更新，原库保留");}
- db.exec(`BEGIN IMMEDIATE;
+ if(!readOnly)db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,display_name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1);
@@ -96,16 +122,61 @@ export function createManagementStore(options:ManagementStoreOptions={}){
  function authorizedGet(projectId:string,actor:Actor,kind:ManagementCollection,key:string){const record=get(projectId,kind,key);authorizeRecord(actor,kind,record,recordSource(projectId));return record;}
  function publicRecord(kind:ManagementCollection,record:ManagementRecord,actor:Actor){return withoutUnauthorizedMachinery(kind==="checks"?{...record,checklistVersion:checklistVersion(record)}:record,actor);}
 
- function list(projectId:string,kind:ManagementCollection):ManagementRecord[]{return (db.prepare("SELECT data FROM records WHERE project_id=? AND collection=? ORDER BY rowid").all(projectId,kind) as DbRow[]).map(r=>JSON.parse(r.data));}
- function get(projectId:string,kind:ManagementCollection,key:string){const row=db.prepare("SELECT data FROM records WHERE project_id=? AND collection=? AND id=?").get(projectId,kind,key) as DbRow|undefined;if(!row)throw new ManagementError(404,"RECORD_NOT_FOUND","记录不存在");return JSON.parse(row.data) as ManagementRecord;}
- function collections(projectId:string,actor:Actor,F?:string){const out=emptyCollections();const rows=F?db.prepare(`SELECT v.collection,v.data FROM record_versions v WHERE v.project_id=? AND v.recorded_at<=? AND v.revision=(SELECT max(x.revision) FROM record_versions x WHERE x.project_id=v.project_id AND x.collection=v.collection AND x.id=v.id AND x.recorded_at<=?)`).all(projectId,F,F):db.prepare("SELECT collection,data FROM records WHERE project_id=?").all(projectId);
-  for(const row of rows as {collection:ManagementCollection;data:string}[]){const record=JSON.parse(row.data) as ManagementRecord;if(!(row.collection==="evidence"&&["deleted","deleting"].includes(record.status))&&visible(actor,record,row.collection))out[row.collection].push(publicRecord(row.collection,record,actor));}return out;}
+ const readView=createManagementReadViews(db);
+ const readList=db.prepare("SELECT data FROM records WHERE project_id=? AND collection=? ORDER BY rowid");
+ const readOne=db.prepare("SELECT data FROM records WHERE project_id=? AND collection=? AND id=?");
+ function list(projectId:string,kind:ManagementCollection,decode:DecodeRecord=JSON.parse):ManagementRecord[]{
+  return (readList.all(projectId,kind) as DbRow[]).map(r=>decode(r.data));
+ }
+ function findRecord(projectId:string,kind:ManagementCollection,key:string):ManagementRecord|undefined{
+  const row=readOne.get(projectId,kind,key) as DbRow|undefined;
+  return row ? JSON.parse(row.data) : undefined;
+ }
+ function get(projectId:string,kind:ManagementCollection,key:string){
+  const record=findRecord(projectId,kind,key);
+  if(!record)throw new ManagementError(404,"RECORD_NOT_FOUND","记录不存在");
+  return record;
+ }
+ function collections(projectId:string,actor:Actor,F?:string,decode:DecodeRecord=JSON.parse){const out=emptyCollections();const rows=F?db.prepare(`SELECT v.collection,v.data FROM record_versions v WHERE v.project_id=? AND v.recorded_at<=? AND v.revision=(SELECT max(x.revision) FROM record_versions x WHERE x.project_id=v.project_id AND x.collection=v.collection AND x.id=v.id AND x.recorded_at<=?)`).all(projectId,F,F):db.prepare("SELECT collection,id,data FROM records WHERE project_id=?").all(projectId);
+  // Restricted accounts traverse references during authorization. Index the
+  // current read once. Historical reports must still check live permissions.
+  const records=(rows as {collection:ManagementCollection;id:string;data:string}[]).map(row=>({
+    kind:row.collection,key:row.id,record:decode(row.data)
+  }));
+  let source:RecordSource|undefined;
+  if(!F&&actor.taskIds!==undefined){
+    const groups=new Map<ManagementCollection,ManagementRecord[]>(), index=new Map<string,ManagementRecord>();
+    for(const {kind,key,record} of records){
+      const group=groups.get(kind)??[];group.push(record);groups.set(kind,group);
+      index.set(JSON.stringify([kind,key]),record);
+    }
+    source={list:kind=>groups.get(kind)??[],get:(kind,key)=>{
+      const record=index.get(JSON.stringify([kind,key]));
+      if(!record)throw new ManagementError(404,"RECORD_NOT_FOUND","记录不存在");
+      return record;
+    }};
+  }
+  for(const {kind,record} of records){
+    if(kind==="evidence"&&["deleted","deleting"].includes(record.status))continue;
+    if(source?canAccessRecord(actor,kind,record,source):visible(actor,record,kind))out[kind].push(publicRecord(kind,record,actor));
+  }
+  return out;
+ }
  function publicSession(actor:Actor):ManagementSession{return {userId:actor.id,displayName:actor.displayName,roles:actor.roles,authMode:actor.authMode,permissions:actor.permissions,expiresAt:actor.expiresAt};}
- function snapshot(projectId:string,actor:Actor):ManagementSnapshot{getProject(projectId);allow(actor,"read");const projects=(db.prepare("SELECT data FROM projects").all() as DbRow[]).map(v=>JSON.parse(v.data) as ManagementProject).filter(p=>actor.authMode==="local-owner"||getMember(p.id,actor.id)?.active);
+ function responseSnapshot(projectId:string,actor:Actor):ManagementSnapshot{
+  getProject(projectId);allow(actor,"read");
+  const view=readView(projectId,actor,"snapshot",decode=>{
+   const projects=(db.prepare("SELECT data FROM projects").all() as DbRow[]).map(v=>JSON.parse(v.data) as ManagementProject).filter(p=>actor.authMode==="local-owner"||getMember(p.id,actor.id)?.active);
   const members=(db.prepare("SELECT data FROM members WHERE project_id=?").all(projectId) as DbRow[]).map(v=>JSON.parse(v.data) as ManagementMember).filter(m=>actor.permissions.includes("admin")||m.id===actor.id||!actor.taskIds);
   const audit=actor.taskIds?[]:(db.prepare("SELECT * FROM audit WHERE project_id=? ORDER BY id DESC LIMIT 200").all(projectId) as Record<string,unknown>[]).map(v=>({id:Number(v.id),projectId:String(v.project_id),actorId:String(v.actor_id),command:String(v.command),recordId:String(v.record_id),beforeRevision:v.before_revision===null?null:Number(v.before_revision),afterRevision:Number(v.after_revision),at:String(v.at),reason:String(v.reason)}));
-  const pendingFileDeletions=actor.permissions.includes("files")&&actor.permissions.some(permission=>["field","document","inspect","resource"].includes(permission))?list(projectId,"evidence").filter(record=>record.status==="deleting"&&!!record.storageName&&canAccessRecord(actor,"evidence",record,recordSource(projectId),true)).map(({id,name,projectId,revision})=>({id,name,projectId,revision})):[];
-  return {schemaVersion:1,revision:revision(),projectId,session:publicSession(actor),projects,members,collections:collections(projectId,actor),updatedAt:now(),audit,pendingFileDeletions};}
+  const pendingFileDeletions=actor.permissions.includes("files")&&actor.permissions.some(permission=>["field","document","inspect","resource"].includes(permission))?list(projectId,"evidence",decode).filter(record=>record.status==="deleting"&&!!record.storageName&&canAccessRecord(actor,"evidence",record,recordSource(projectId),true)).map(({id,name,projectId,revision})=>({id,name,projectId,revision})):[];
+   return {revision:revision(),projects,members,collections:collections(projectId,actor,undefined,decode),audit,pendingFileDeletions};
+  });
+  return {schemaVersion:1,...view,projectId,session:publicSession(actor),updatedAt:now()};
+ }
+ // Only HTTP serialization consumes the shared projection. Direct API callers
+ // and the event bridge receive independent editable objects as before.
+ function snapshot(projectId:string,actor:Actor):ManagementSnapshot{return structuredClone(responseSnapshot(projectId,actor));}
  function storeRecord(projectId:string,kind:ManagementCollection,record:ManagementRecord){db.prepare("INSERT INTO records VALUES(?,?,?,?,?) ON CONFLICT(project_id,collection,id) DO UPDATE SET revision=excluded.revision,data=excluded.data").run(projectId,kind,record.id,record.revision,JSON.stringify(record));db.prepare("INSERT INTO record_versions VALUES(?,?,?,?,?,?)").run(projectId,kind,record.id,record.revision,record.updatedAt,JSON.stringify(record));}
  function validateEvidence(projectId:string,key:string){validateEvidenceStorage(get(projectId,"evidence",key),root,libraryRoot,Boolean(options.resolveLibraryEvidence));}
  function authorizeEvidence(projectId:string,actor:Actor,key:string){const e=authorizedGet(projectId,actor,"evidence",key);allow(actor,e.storageName?"files":e.requiredPermission==="media"?"media":e.requiredPermission==="models"?"models":"files");validateEvidence(projectId,key);}
@@ -125,7 +196,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
  async function execute(m:ManagementCommand,providedActor:Actor):Promise<ManagementSnapshot>{
   ensure(m&&typeof m==="object"&&m.payload&&typeof m.payload==="object"&&!Array.isArray(m.payload),"INVALID_COMMAND","业务命令格式无效");id(m.projectId,"项目");id(m.idempotencyKey,"幂等键");str(m.type,"业务命令",80);ensure(canonical(m).length<=1_000_000,"BODY_TOO_LARGE","业务记录过大");getProject(m.projectId);
   let actor=fresh(providedActor,m.projectId);authorizeCommand(actor,m,recordSource(m.projectId));const signature=hash(canonical(m));const old=db.prepare("SELECT signature FROM receipts WHERE project_id=? AND actor_id=? AND key=?").get(m.projectId,actor.id,m.idempotencyKey) as {signature:string}|undefined;
-  if(old){if(old.signature!==signature)throw new ManagementError(409,"IDEMPOTENCY_CONFLICT","此幂等键已用于另一操作");return snapshot(m.projectId,actor);}
+  if(old){if(old.signature!==signature)throw new ManagementError(409,"IDEMPOTENCY_CONFLICT","此幂等键已用于另一操作");return responseSnapshot(m.projectId,actor);}
   const existingAreas=m.id&&m.type.startsWith("task.")&&m.type!=="task.create"?get(m.projectId,"tasks",id(m.id)).areaIds:m.id&&m.type==="wbs.update"?get(m.projectId,"wbs",id(m.id)).areaIds:undefined;
   const areas=new Map<string,unknown>();for(const key of ids(m.payload.areaIds===undefined?existingAreas:m.payload.areaIds))areas.set(key,await resolveArea(m.projectId,key));
   if(m.type==="issue.create"&&m.payload.riskPointId){allow(actor,"models");const source=await resolveArea(m.projectId,id(m.payload.riskPointId));ensure(source&&typeof source==="object","SPATIAL_NOT_FOUND","风险点不存在");areas.set(String(m.payload.riskPointId),source);}
@@ -143,7 +214,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
   actor=fresh(providedActor,m.projectId);authorizeCommand(actor,m,recordSource(m.projectId));
   db.exec("BEGIN IMMEDIATE");try{
    const replay=db.prepare("SELECT signature FROM receipts WHERE project_id=? AND actor_id=? AND key=?").get(m.projectId,actor.id,m.idempotencyKey) as {signature:string}|undefined;
-   if(replay){if(replay.signature!==signature)throw new ManagementError(409,"IDEMPOTENCY_CONFLICT","此幂等键已用于另一操作");db.exec("COMMIT");return snapshot(m.projectId,actor);}
+   if(replay){if(replay.signature!==signature)throw new ManagementError(409,"IDEMPOTENCY_CONFLICT","此幂等键已用于另一操作");db.exec("COMMIT");return responseSnapshot(m.projectId,actor);}
    let key="",before:number|null=null,after=1,time=now();
    if(m.type==="project.create"){
     allow(actor,"admin");key=id(m.payload.id||randomUUID());ensure(!db.prepare("SELECT id FROM projects WHERE id=?").get(key),"PROJECT_EXISTS","项目编号已存在");const project:ManagementProject={id:key,name:str(m.payload.name,"项目名称",200),revision:1,timezone:"Asia/Shanghai",calendar:{workingDays:[1,2,3,4,5,6]},horizontalCrs:String(m.payload.horizontalCrs||"待核验"),verticalDatum:String(m.payload.verticalDatum||"待核验"),units:"m",isTest:m.payload.isTest===true,createdAt:time,updatedAt:time};db.prepare("INSERT INTO projects VALUES(?,?)").run(key,JSON.stringify(project));
@@ -163,16 +234,17 @@ export function createManagementStore(options:ManagementStoreOptions={}){
     authorizeRecord(actor,"evidence",e,recordSource(m.projectId),true);storeRecord(m.projectId,"evidence",e);
    }else{
     const payload=structuredClone(m.payload);if(m.type==="issue.create")payload.discovery=validateIssueDiscovery(payload,{actor,projectId:m.projectId,recordId:m.id,get:(kind,key)=>authorizedGet(m.projectId,actor,kind,key),evidence:key=>authorizeEvidence(m.projectId,actor,key),spatial:key=>areas.get(key) as Record<string,unknown>,legacy:key=>readLegacyEvents(legacyEventPath).events.find(e=>e.id===key)});if(m.type.startsWith("anchor."))payload.serverValidated=anchorValidated;if(m.type==="issue.create"){if(payload.riskPointId){allow(actor,"models");const source=areas.get(String(payload.riskPointId)) as Record<string,unknown>;ensure(source.kind==="risk-point"||source.type==="risk-point","RISK_POINT_REQUIRED","必须关联正式用户风险点");payload.positionSnapshot=structuredClone(source);}else ensure(!payload.positionSnapshot,"UNVERIFIED_POSITION","问题位置必须引用服务器核验的用户风险点");}
-    const result=applyDomain({actor,projectId:m.projectId,workingDays:getProject(m.projectId).calendar.workingDays,dataVersion:revision(),businessDate:businessDate(m.projectId,time),now:time,command:{...m,payload},list:k=>list(m.projectId,k),get:(k,id)=>authorizedGet(m.projectId,actor,k,id),save:(k,r)=>{const previous=list(m.projectId,k).find(old=>old.id===r.id);if(previous)authorizeRecord(actor,k,previous,recordSource(m.projectId),true);authorizeRecord(actor,k,r,recordSource(m.projectId),true);if(Array.isArray(r.areaIds)&&r.areaIds.every(key=>areas.has(String(key))))r.spatialReferences=r.areaIds.map(key=>(areas.get(String(key)) as {reference:unknown}).reference);storeRecord(m.projectId,k,r);if(m.type==="machinery.delete"&&k==="railSafety"&&previous&&r.deletedWithResourceId===m.id){audit(m.projectId,actor,{...m,type:"railSafety.remove",payload:{reason:`随机械 ${m.id} 删除：${String(r.deletionReason||"用户删除机械")}`}},r.id,previous.revision,r.revision,time);}},member:(key,taskIds,permission)=>{if(key!=="local-owner"){const member=getMember(m.projectId,key);ensure(member?.active,"MEMBER_NOT_FOUND","负责人不是有效项目成员");if(taskIds&&member.taskIds!==undefined)ensure(taskIds.every(taskId=>member.taskIds!.includes(taskId)),"ASSIGNEE_TASK_FORBIDDEN","被指派人员未获全部关联任务授权");if(permission)ensure(member.roles.some(role=>rolePermissions[role].includes(permission)),"ASSIGNEE_PERMISSION_REQUIRED","被指派人员没有办理该操作的角色权限");}else ensure(!usersExist(),"LOCAL_ID_UNAVAILABLE","已启用账号，请选择正式成员");},area:key=>ensure(areas.has(key),"SPATIAL_REFERENCE_UNVERIFIED","区域关系未通过服务器核验"),evidence:key=>authorizeEvidence(m.projectId,actor,key),freeze:p=>{
+    const result=applyDomain({actor,projectId:m.projectId,workingDays:getProject(m.projectId).calendar.workingDays,dataVersion:revision(),businessDate:businessDate(m.projectId,time),now:time,command:{...m,payload},list:k=>list(m.projectId,k),get:(k,id)=>authorizedGet(m.projectId,actor,k,id),save:(k,r)=>{const previous=findRecord(m.projectId,k,r.id);if(previous)authorizeRecord(actor,k,previous,recordSource(m.projectId),true);authorizeRecord(actor,k,r,recordSource(m.projectId),true);if(Array.isArray(r.areaIds)&&r.areaIds.every(key=>areas.has(String(key))))r.spatialReferences=r.areaIds.map(key=>(areas.get(String(key)) as {reference:unknown}).reference);storeRecord(m.projectId,k,r);if(m.type==="machinery.delete"&&k==="railSafety"&&previous&&r.deletedWithResourceId===m.id){audit(m.projectId,actor,{...m,type:"railSafety.remove",payload:{reason:`随机械 ${m.id} 删除：${String(r.deletionReason||"用户删除机械")}`}},r.id,previous.revision,r.revision,time);}},member:(key,taskIds,permission)=>{if(key!=="local-owner"){const member=getMember(m.projectId,key);ensure(member?.active,"MEMBER_NOT_FOUND","负责人不是有效项目成员");if(taskIds&&member.taskIds!==undefined)ensure(taskIds.every(taskId=>member.taskIds!.includes(taskId)),"ASSIGNEE_TASK_FORBIDDEN","被指派人员未获全部关联任务授权");if(permission)ensure(member.roles.some(role=>rolePermissions[role].includes(permission)),"ASSIGNEE_PERMISSION_REQUIRED","被指派人员没有办理该操作的角色权限");}else ensure(!usersExist(),"LOCAL_ID_UNAVAILABLE","已启用账号，请选择正式成员");},area:key=>ensure(areas.has(key),"SPATIAL_REFERENCE_UNVERIFIED","区域关系未通过服务器核验"),evidence:key=>authorizeEvidence(m.projectId,actor,key),freeze:p=>{
       const D=String(p.D||p.businessAsOf||time.slice(0,10)),F=String(p.F||p.confirmedAsOf||time),filters=(p.filters||{}) as ManagementFilters;const normalizedF=instant(F,"确认截止F");const records=collections(m.projectId,actor,normalizedF),metrics=calculateMetrics(records,{D,F:normalizedF,now:time,revision:revision(),filters});
       const spatialReferences=Object.entries(records).filter(([kind])=>kind!=="reports").flatMap(([,items])=>items.flatMap(r=>[...(Array.isArray(r.spatialReferences)?r.spatialReferences:[]),...((r.positionSnapshot as {reference?:unknown}|undefined)?.reference?[(r.positionSnapshot as {reference:unknown}).reference]:[])]));
       return {spatialReferences:[...new Map(spatialReferences.map(r=>[canonical(r),r])).values()],template:String(p.template||"weekly"),...metrics,filters,sourceRevisions:Object.entries(records).filter(([k])=>k!=="reports").flatMap(([kind,items])=>items.map(r=>({kind,id:r.id,revision:r.revision,data:r}))),dataVersion:revision()};}});
     key=result.record.id;after=result.record.revision;before=after===1?null:after-1;
    }
-   bump();audit(m.projectId,actor,m,key,before,after,time);db.prepare("INSERT INTO receipts VALUES(?,?,?,?,?,?)").run(m.projectId,actor.id,m.idempotencyKey,signature,key,time);db.exec("COMMIT");return snapshot(m.projectId,actor);
-  }catch(e){db.exec("ROLLBACK");throw publicError(e,actor);}
+   bump();audit(m.projectId,actor,m,key,before,after,time);db.prepare("INSERT INTO receipts VALUES(?,?,?,?,?,?)").run(m.projectId,actor.id,m.idempotencyKey,signature,key,time);db.exec("COMMIT");return responseSnapshot(m.projectId,actor);
+  }catch(e){if(db.isTransaction)db.exec("ROLLBACK");throw publicError(e,actor);}
  }
- function command(m:ManagementCommand,actor:Actor){const run=queue.catch(()=>undefined).then(()=>execute(m,actor));queue=run;return run;}
+ function responseCommand(m:ManagementCommand,actor:Actor){const run=queue.catch(()=>undefined).then(()=>execute(m,actor));queue=run;return run;}
+ async function command(m:ManagementCommand,actor:Actor){return structuredClone(await responseCommand(m,actor));}
  const eventBridge=createManagementEventBridge({projectId:legacyProjectId,legacy:()=>readLegacyEvents(legacyEventPath),fresh:actor=>fresh(actor,legacyProjectId),snapshot:actor=>snapshot(legacyProjectId,fresh(actor,legacyProjectId)),command});
  function metrics(projectId:string,actor:Actor,D:string,F=now(),filters:ManagementFilters={}){allow(actor,"read");F=instant(F,"确认截止F");return calculateMetrics(collections(projectId,actor,F),{D,F,now:now(),revision:revision(),filters});}
  function login(username:string,password:string,projectId:string){const row=db.prepare("SELECT id,password_hash,active FROM users WHERE username=?").get(username.toLowerCase()) as {id:string;password_hash:string;active:number}|undefined;if(!row?.active||!passwordMatches(password,row.password_hash))throw new ManagementError(401,"INVALID_CREDENTIALS","用户名或密码不正确");const expiresAt=new Date(Date.parse(now())+SESSION_MS).toISOString(),actor=accountActor(row.id,projectId,expiresAt),token=randomBytes(32).toString("hex");db.prepare("DELETE FROM sessions WHERE expires_at<=?").run(now());db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(hash(token),row.id,expiresAt);return {actor,token};}
@@ -197,11 +269,11 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    if(liveCameraRoute){allow(actor,"media");if(!read)allow(actor,"resource");}
    else if(path.startsWith("/__underground-pipelines")){allow(actor,"models");allow(actor,"files");if(!read)allow(actor,"resource");}
    else if(path.startsWith("/__local_tiles")||path.startsWith("/__models")||path.startsWith("/__safety/models")||path.startsWith("/__safety/model-optimization")||path.startsWith("/__engineering-components"))allow(actor,read?"models":"admin");
-   else if(path.startsWith("/__gaussian-splats"))allow(actor,"models");
+   else if(path.startsWith("/__gaussian-splats")){allow(actor,"models");if(!read)allow(actor,"resource");if(path==="/__gaussian-splats/import-local")allow(actor,"admin");}
    else if(path.startsWith("/__local_imagery"))allow(actor,read?"models":"admin");
    else if(path.startsWith("/__safety"))allow(actor,read?"read":"field");
    else if(path.startsWith("/__library")){
-    if(read){const file=path.match(/^\/__library\/files\/([^/]+)\/([^/]+)\//);if(file){const metadata=join(libraryRoot,"records",id(file[1]),"record.json");let kind="";try{kind=JSON.parse(readFileSync(metadata,"utf8")).kind;}catch{/* Unknown files require all grants, never a guessed weaker permission. */}if(["3D Tiles","Model","Imagery"].includes(kind))allow(actor,"models");else if(kind==="Drone Video")allow(actor,"media");else if(["CAD","GIS"].includes(kind))allow(actor,"files");else{allow(actor,"models");allow(actor,"files");allow(actor,"media");}}
+    if(read){const file=path.match(/^\/__library\/files\/([^/]+)\/([^/]+)\//);if(file){const metadata=join(libraryRoot,"records",id(file[1]),"record.json");let kind="";try{kind=(await readLibraryMetadata(req,metadata)).kind;}catch{/* Unknown files require all grants, never a guessed weaker permission. */}const current=authenticate(req,legacyProjectId);if(current.id!==actor.id||JSON.stringify(current.taskIds)!==JSON.stringify(actor.taskIds)||JSON.stringify(current.permissions)!==JSON.stringify(actor.permissions))throw new ManagementError(403,"RESOURCE_SCOPE_CHANGED","授权已变化，请重新读取资料");if(["3D Tiles","Model","Imagery"].includes(kind))allow(actor,"models");else if(kind==="Drone Video")allow(actor,"media");else if(["CAD","GIS"].includes(kind))allow(actor,"files");else{allow(actor,"models");allow(actor,"files");allow(actor,"media");}}
      else if(/^\/__library\/records(?:\/[^/]+)?$/.test(path))allow(actor,"read"); // The library filters metadata using the trusted actor.
      else{allow(actor,"read");allow(actor,"files");allow(actor,"models");allow(actor,"media");}}
     else if(path==="/__library/view")allow(actor,"read");else allow(actor,"admin");
@@ -243,20 +315,51 @@ export function createManagementStore(options:ManagementStoreOptions={}){
   fieldObjectReferences({actor,projectId,now:now(),get:(kind,key)=>authorizedGet(projectId,actor,kind,key)},objectRefs);
   const maxBytes=100*1024*1024,declaredLength=Number(req.headers["content-length"]);
   if(Number.isFinite(declaredLength)&&declaredLength>maxBytes)throw new ManagementError(413,"BODY_TOO_LARGE","请求超过大小限制");
-  const lease=uploadBudget.acquire();let tmp:string|undefined,destination:string|undefined,data:Buffer|undefined,onDisconnect:(()=>void)|undefined,committed=false;
+  const lease=uploadBudget.acquire();let tmp:string|undefined,destination:string|undefined,onDisconnect:(()=>void)|undefined,committed=false;
   try{
-   data=await body(req,maxBytes,lease.reserve);ensure(data.length>0,"EMPTY_FILE","附件为空");
    const assertConnected=()=>{if(req.aborted||res.destroyed)throw new ManagementError(499,"UPLOAD_ABORTED","附件上传已取消");};
-   assertConnected();const taskId=url.searchParams.get("taskId")||undefined;if(taskId)authorizedGet(projectId,actor,"tasks",id(taskId));allow(actor,"files");
-   const key=randomUUID(),folder=join(root,"management-files");destination=join(folder,key);tmp=destination+".pending";mkdirSync(folder,{recursive:true});writeFileSync(tmp,data,{flag:"wx"});renameSync(tmp,destination);
-   const task=queue.catch(()=>undefined).then(()=>{assertConnected();const bytes=data;ensure(bytes,"UPLOAD_ABORTED","附件上传已取消");db.exec("BEGIN IMMEDIATE");try{const current=fresh(actor,projectId),at=now();authorizeUpload(current);if(taskId)authorizedGet(projectId,current,"tasks",taskId);const record:ManagementRecord={id:key,projectId,revision:1,name,status:"ready",createdAt:at,updatedAt:at,createdBy:current.id,taskId,workflowCategory:category,machineryDocumentCategory:machineCategory,...fieldObjectReferences({actor:current,projectId,now:at,get:(kind,key)=>authorizedGet(projectId,current,kind,key)},objectRefs),storageName:key,size:bytes.length,mime,sha256:hash(bytes),url:`${MANAGEMENT_API}/files/${key}/original?projectId=${encodeURIComponent(projectId)}`};authorizeRecord(current,"evidence",record,recordSource(projectId),true);storeRecord(projectId,"evidence",record);bump();audit(projectId,current,{type:"evidence.register",projectId,idempotencyKey:key,payload:{reason:"受控二进制上传"}},key,null,1,at);db.exec("COMMIT");committed=true;return record;}catch(e){db.exec("ROLLBACK");throw e;}});queue=task;
+   const taskId=url.searchParams.get("taskId")||undefined;
+   if(taskId)authorizedGet(projectId,actor,"tasks",id(taskId));
+   const key=randomUUID(),folder=join(root,"management-files");
+   const pending=join(root,key+".pending"),finalPath=join(folder,key);
+   const digest=createHash("sha256");
+   let size=0, written:Stats;
+   await mkdir(folder,{recursive:true});
+   assertConnected();
+   const handle=await open(pending,"wx");
+   tmp=pending;
+   try {
+    for await (const chunk of req.iterator({destroyOnReturn:false})) {
+     assertConnected();
+     const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+     size+=bytes.length;
+     if(size>maxBytes)throw new ManagementError(413,"BODY_TOO_LARGE","请求超过大小限制");
+     lease.reserve(bytes.length);
+     digest.update(bytes);
+     await handle.writeFile(bytes);
+    }
+    ensure(size>0,"EMPTY_FILE","附件为空");
+    await handle.sync();
+    written=await handle.stat();
+   } finally {await handle.close();}
+   const sha256=digest.digest("hex");
+   assertConnected();
+   await rename(pending,finalPath);
+   tmp=undefined; destination=finalPath;
+   assertConnected();
+   const task=queue.catch(()=>undefined).then(()=>{
+    assertConnected();
+    const ready=statSync(finalPath);
+    ensure(ready.isFile() && ready.ino===written.ino && ready.dev===written.dev && ready.size===size && ready.mtimeMs===written.mtimeMs,
+     "EVIDENCE_CHANGED","附件在保存前发生变化，未登记资料");
+    db.exec("BEGIN IMMEDIATE");try{const current=authenticate(req,projectId),at=now();ensure(current.id===actor.id,"SESSION_CHANGED","账号已变化");authorizeUpload(current);if(taskId)authorizedGet(projectId,current,"tasks",taskId);const record:ManagementRecord={id:key,projectId,revision:1,name,status:"ready",createdAt:at,updatedAt:at,createdBy:current.id,taskId,workflowCategory:category,machineryDocumentCategory:machineCategory,...fieldObjectReferences({actor:current,projectId,now:at,get:(kind,key)=>authorizedGet(projectId,current,kind,key)},objectRefs),storageName:key,size,mime,sha256,url:`${MANAGEMENT_API}/files/${key}/original?projectId=${encodeURIComponent(projectId)}`};authorizeRecord(current,"evidence",record,recordSource(projectId),true);storeRecord(projectId,"evidence",record);bump();audit(projectId,current,{type:"evidence.register",projectId,idempotencyKey:key,payload:{reason:"受控二进制上传"}},key,null,1,at);db.exec("COMMIT");committed=true;return record;}catch(e){db.exec("ROLLBACK");throw e;}});queue=task;
    const disconnected=new Promise<never>((_resolve,reject)=>{onDisconnect=()=>reject(new ManagementError(499,"UPLOAD_ABORTED","附件上传已取消"));res.once("close",onDisconnect);});
    output(res,201,await Promise.race([task,disconnected]));
   }catch(error){
    if(!req.complete&&!res.destroyed){res.setHeader("Connection","close");res.once("finish",()=>req.destroy());req.resume();}
    throw error;
   }finally{
-   if(onDisconnect)res.off("close",onDisconnect);data=undefined;lease.release();
+   if(onDisconnect)res.off("close",onDisconnect);lease.release();
    if(!committed)for(const path of [tmp,destination])if(path){try{unlinkSync(path);}catch{/* Preserve the upload or authorization error. */}}
   }
  }
@@ -295,7 +398,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    }
    if(req.method==="POST"&&[MANAGEMENT_API+"/commands",MANAGEMENT_API+"/command"].includes(url.pathname)){
     requestMarker(req);const input=await jsonBody(req) as ManagementCommand;const actor=authenticate(req,input.projectId),bootstrap=actor.authMode==="local-owner"&&input.type==="member.save";responseActor=actor;
-    const result=await command(input,actor);if(bootstrap){const logged=login(String(input.payload.username),String(input.payload.password),input.projectId);cookie(res,logged.token);result.session=publicSession(logged.actor);}output(res,200,result);return;
+    const result=await responseCommand(input,actor);if(bootstrap){const logged=login(String(input.payload.username),String(input.payload.password),input.projectId);cookie(res,logged.token);result.session=publicSession(logged.actor);}await sendSnapshot(req,res,result);return;
    }
    const actor=authenticate(req,projectId);responseActor=actor;
    if(url.pathname===MANAGEMENT_API+"/machinery-telemetry"){
@@ -303,14 +406,20 @@ export function createManagementStore(options:ManagementStoreOptions={}){
     allow(actor,"read");allow(actor,"models");
     const after=url.searchParams.get("after")??"0";
     if(!/^(0|[1-9][0-9]*)$/.test(after))throw new ManagementError(400,"MACHINERY_TELEMETRY_CURSOR","after须为非负整数游标");
-    output(res,200,machineryTelemetry.snapshot(projectId,list(projectId,"resources").filter(r=>visible(actor,r,"resources")),Number(after),url.searchParams.get("streamId")||undefined));return;
+    const telemetry=readView(projectId,actor,"machinery",decode=>machineryTelemetry.prepareSnapshot(projectId,
+      list(projectId,"resources",decode).filter(r=>visible(actor,r,"resources"))));
+    await sendSnapshot(req,res,telemetry(Number(after),url.searchParams.get("streamId")||undefined));return;
    }
    if(url.pathname===MANAGEMENT_API+"/positioning"){
     if(req.method!=="GET")throw new ManagementError(405,"METHOD_NOT_ALLOWED","定位状态仅支持GET");
-    allow(actor,"read");allow(actor,"models");const all=list(projectId,"railSafety") as RailSafetyRecord[];
-    output(res,200,positioning.snapshot(projectId,all.filter(record=>visible(actor,record,"railSafety")),all));return;
+    allow(actor,"read");allow(actor,"models");
+    const sample=readView(projectId,actor,"positioning",decode=>{
+      const all=list(projectId,"railSafety",decode) as RailSafetyRecord[];
+      return positioning.prepareSnapshot(projectId,all.filter(record=>visible(actor,record,"railSafety")),all);
+    });
+    await sendSnapshot(req,res,sample());return;
    }
-   if(req.method==="GET"&&[MANAGEMENT_API+"/state",MANAGEMENT_API+"/snapshot"].includes(url.pathname)){output(res,200,snapshot(projectId,actor));return;}
+   if(req.method==="GET"&&[MANAGEMENT_API+"/state",MANAGEMENT_API+"/snapshot"].includes(url.pathname)){await sendSnapshot(req,res,responseSnapshot(projectId,actor));return;}
    if(req.method==="GET"&&url.pathname===MANAGEMENT_API+"/metrics"){
     const filters:ManagementFilters={taskIds:url.searchParams.getAll("taskId"),areaIds:url.searchParams.getAll("areaId"),ownerId:url.searchParams.get("ownerId")||undefined,status:url.searchParams.get("status")||undefined,query:url.searchParams.get("query")||undefined,periodStart:url.searchParams.get("periodStart")||undefined,periodEnd:url.searchParams.get("periodEnd")||undefined};output(res,200,metrics(projectId,actor,url.searchParams.get("D")||now().slice(0,10),url.searchParams.get("F")||now(),filters));return;
    }
@@ -320,8 +429,15 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    const conditionsMatch=url.pathname.match(/^\/__management\/tasks\/([^/]+)\/conditions$/);if(req.method==="GET"&&conditionsMatch){const task=authorizedGet(projectId,actor,"tasks",id(conditionsMatch[1]));output(res,200,evaluateTaskConditions({now:now(),businessDate:businessDate(projectId),list:k=>list(projectId,k),get:(k,key)=>authorizedGet(projectId,actor,k,key),evidence:key=>authorizeEvidence(projectId,actor,key)},task,revision()));return;}
    const recordMatch=url.pathname.match(/^\/__management\/records\/([^/]+)\/([^/]+)$/);if(req.method==="GET"&&recordMatch){const kind=recordMatch[1] as ManagementCollection;ensure(MANAGEMENT_COLLECTIONS.includes(kind),"COLLECTION_INVALID","资料集合不存在");const record=get(projectId,kind,id(recordMatch[2]));if(!visible(actor,record,kind))throw new ManagementError(403,"RECORD_FORBIDDEN","记录不在任务授权范围");output(res,200,publicRecord(kind,record,actor));return;}
    const fileMatch=url.pathname.match(/^\/__management\/files\/([^/]+)\/(original|preview)$/);if((req.method==="GET"||req.method==="HEAD")&&fileMatch){
-    allow(actor,"files");const e=get(projectId,"evidence",id(fileMatch[1]));if(!visible(actor,e,"evidence"))throw new ManagementError(403,"FILE_FORBIDDEN","附件不在授权任务范围");validateEvidence(projectId,e.id);ensure(e.storageName,"FILE_EXTERNAL","原资料附件应使用其已授权资料地址");const path=join(root,"management-files",id(e.storageName));const real=realpathSync(path);ensure(real.startsWith(realpathSync(join(root,"management-files"))+sep),"FILE_PATH_INVALID","附件路径无效");
-    res.setHeader("Content-Type",String(e.mime||"application/octet-stream"));res.setHeader("Content-Length",String(e.size));res.setHeader("X-Content-Type-Options","nosniff");res.setHeader("Content-Security-Policy","sandbox");res.setHeader("Cache-Control","private, no-store");res.setHeader("Vary","Cookie");res.setHeader("Content-Disposition",`inline; filename*=UTF-8''${encodeURIComponent(e.name)}`);if(req.method==="HEAD")res.end();else createReadStream(path).pipe(res);return;
+    allow(actor,"files");const e=get(projectId,"evidence",id(fileMatch[1]));if(!visible(actor,e,"evidence"))throw new ManagementError(403,"FILE_FORBIDDEN","附件不在授权任务范围");ensure(e.storageName,"FILE_EXTERNAL","原资料附件应使用其已授权资料地址");
+    const file=await openEvidenceDownload(e,root,()=>res.destroyed);
+    try {
+     const current=authenticate(req,projectId);
+     allow(current,"files");
+     const latest=authorizedGet(projectId,current,"evidence",e.id);
+     ensure(current.id===actor.id&&latest.revision===e.revision&&latest.status==="ready"&&latest.storageName===e.storageName,"EVIDENCE_CHANGED","附件或权限已变化，请重新加载");
+     res.setHeader("Content-Type",String(e.mime||"application/octet-stream"));res.setHeader("Content-Length",String(e.size));res.setHeader("X-Content-Type-Options","nosniff");res.setHeader("Content-Security-Policy","sandbox");res.setHeader("Cache-Control","private, no-store");res.setHeader("Vary","Cookie");res.setHeader("Content-Disposition",`inline; filename*=UTF-8''${encodeURIComponent(e.name)}`);if(req.method==="HEAD")res.end();else await sendFileStream(res,file.createReadStream({start:0}));return;
+    } finally {await file.close();}
    }
    throw new ManagementError(404,"ENDPOINT_NOT_FOUND","管理接口不存在");
   }catch(e){errorOutput(res,e,responseActor);}

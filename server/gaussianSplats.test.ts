@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { setManagementActor } from './management/actorContext.ts';
+import type { Actor } from './management/domain.ts';
+import { mkdtemp, readFile, rm, stat, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -16,6 +20,15 @@ import {
   tileGaussianSplat,
 } from './gaussianSplatTiler.ts';
 import { createGaussianSplatsMiddleware } from './gaussianSplats.ts';
+
+async function decodeSpz(bytes: Buffer) {
+  const context = vm.createContext({ window: {}, location: { href: 'https://example.invalid/' }, URL, console,
+    TextDecoder, TextEncoder, Uint8Array, WebAssembly, ArrayBuffer, performance, clearTimeout, setTimeout });
+  vm.runInContext(await readFile(createRequire(import.meta.url).resolve('@spz-loader/core'), 'utf8'), context);
+  const decoded = await context.SpzWasmCore.loadSpz(new Uint8Array(bytes), { unpackOptions: { coordinateSystem: 'UNSPECIFIED' } });
+  assert.ok(decoded.positions.every(Number.isFinite));
+  return decoded as { positions: Float32Array; numPoints: number };
+}
 
 function makeSyntheticSpz(numPoints: number, shDegree: 0 | 1 | 2 | 3, version: 2 | 3 = 3): Buffer {
   const rotBytes = version === 3 ? 4 : 3;
@@ -170,7 +183,9 @@ test('tiles SPZ v3 GLB into Cesium-compliant 3D Tiles 1.1 and decodes cleanly wi
       assert.equal(parsedTile.version, 3);
       assert.equal(parsedTile.shDegree, 2);
       assert.equal(parsedTile.numPoints, gltf.accessors[0].count);
-      decodedTotal += parsedTile.numPoints;
+      const decoded = await decodeSpz(spzPayload);
+      assert.equal(decoded.numPoints, parsedTile.numPoints);
+      decodedTotal += decoded.numPoints;
     }
     assert.equal(decodedTotal, 25_000);
   } finally {
@@ -284,4 +299,129 @@ test('HTTP middleware supports upload, list, serve tileset/glb, patch, and delet
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(storageRoot, { recursive: true, force: true });
   }
+});
+
+test('double PLY retains spacing at projected coordinates and explicit native origin', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gs-coordinates-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ply = (x: number, y: number) => {
+    const header = Buffer.from('ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty double x\nproperty double y\nproperty double z\nend_header\n');
+    const data = Buffer.alloc(48);
+    data.writeDoubleLE(x); data.writeDoubleLE(y, 24);
+    return Buffer.concat([header, data]);
+  };
+  for (const base of [0, 3400000, 6378137, 9500000]) {
+    const parsed = parseGaussianPlyBuffer(ply(base + 0.1, base + 0.3));
+    const result = await tileGaussianSplat(parsed, { outputDir: dir, upAxis: 'z-up' });
+    assert.equal(result.stats.georeferenced, false);
+    const tile = await readFile(join(dir, result.tileFiles[0]));
+    const length = tile.readUInt32LE(12);
+    const view = JSON.parse(tile.subarray(20, 20 + length).toString()).bufferViews[0];
+    const begin = 28 + length + (view.byteOffset ?? 0);
+    const { positions } = await decodeSpz(tile.subarray(begin, begin + view.byteLength));
+    const distance = positions[3] - positions[0];
+    t.diagnostic(`X = ${base}, distance = ${distance} m`);
+    assert.ok(Math.abs(distance - 0.2) <= 1 / 4096);
+    const native = await tileGaussianSplat(parsed, { outputDir: dir, upAxis: 'z-up', preserveNative: true });
+    const transform = JSON.parse(await readFile(native.tilesetPath, 'utf8')).root.transform;
+    assert.ok(Math.abs(transform[12] + positions[0] - (base + 0.1)) <= 1 / 4096);
+  }
+  assert.throws(() => parseGaussianPlyBuffer(ply(NaN, 0)), /有限数值/);
+  assert.throws(() => parseGaussianPlyBuffer(ply(-9500000, 9500000)), /跨度/);
+  const points = makeSyntheticSpz(10, 0);
+  const geo = await tileGaussianSplat(parseSpzBuffer(points), {
+    outputDir: dir, rootTransform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 6378137,0,0,1],
+  });
+  assert.equal(geo.stats.georeferenced, true);
+  const plain = await tileGaussianSplat(parseSpzBuffer(points), { outputDir: dir });
+  const shifted = await tileGaussianSplat(parseSpzBuffer(points), {
+    outputDir: dir, rootTransform: [0,1,0,0, -1,0,0,0, 0,0,1,0, 3400000,500,20,1],
+  });
+  const [x, y, z] = plain.stats.anchorOrigin!;
+  assert.equal(shifted.stats.georeferenced, false);
+  assert.deepEqual(shifted.stats.anchorOrigin, [3400000-y, 500+x, 20+z]);
+});
+
+test('managed splats revalidate access, protect incompatible data and release failed jobs', async t => {
+  const storageRoot = await mkdtemp(join(tmpdir(), 'gs-managed-'));
+  const options = { storageRoot, requireActor: true, tileTimeoutMs: 60_000 };
+  const gs = createGaussianSplatsMiddleware(options);
+  const viewer: Actor = { id: 'viewer', displayName: 'test', roles: [], permissions: ['models'], authMode: 'local-account' };
+  const editor: Actor = { ...viewer, permissions: ['models', 'resource'] };
+  let actor: Actor | undefined;
+  let renew: Actor | undefined;
+  const server = createServer((req, res) => {
+    if (actor) setManagementActor(req, actor, () => renew ?? actor!);
+    void gs.middleware(req, res, () => res.end());
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(storageRoot, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(server.address() as {port:number}).port}/__gaussian-splats`;
+  const headers = { 'X-Cesium-Library': '1' };
+  const put = () => fetch(base + '/import?name=sample.spz', { method: 'POST', headers, body: new Uint8Array(makeSyntheticSpz(50, 0)) });
+  assert.equal((await fetch(base + '/records')).status, 401);
+  actor = { ...viewer, taskIds: [] };
+  assert.equal((await fetch(base + '/records')).status, 403);
+  actor = viewer;
+  assert.equal((await fetch(base + '/records')).status, 200);
+  assert.equal((await put()).status, 403);
+  actor = editor;
+  assert.equal((await fetch(base + '/import-local', { method: 'POST', headers })).status, 403);
+  assert.equal((await fetch(base + '/records', { headers: { 'X-Cesium-Expected-Actor': 'other' } })).status, 403);
+  await mkdir(gs.root);
+  const records = join(gs.root, 'records.json');
+  for (const text of ['{"version":2,"records":[]}', '{"version":1,"records":{}}', '{"version":1,"records":[{}]}', '{']) {
+    await writeFile(records, text);
+    assert.equal((await put()).status, 422);
+    assert.equal(await readFile(records, 'utf8'), text);
+    assert.deepEqual(await readdir(gs.datasetsRoot), []);
+  }
+  await writeFile(records, '{"version":1,"records":[]}');
+  const tmp = join(gs.root, '.tmp');
+  await rm(tmp, { recursive: true, force: true });
+  await writeFile(tmp, 'simulate an unavailable directory');
+  assert.equal((await put()).status, 500);
+  assert.equal((await (await fetch(base + '/status')).json() as { busy: boolean }).busy, false);
+  await rm(tmp);
+  options.tileTimeoutMs = 1;
+  assert.equal((await put()).status, 504);
+  assert.deepEqual(await readdir(gs.datasetsRoot), []);
+  options.tileTimeoutMs = 60_000;
+  renew = viewer;
+  assert.equal((await put()).status, 403);
+  renew = undefined;
+  const uploaded = await put();
+  assert.equal(uploaded.status, 200);
+  const { record } = await uploaded.json() as { record: { id: string; updatedAt: string } };
+  const path = base + '/records/' + record.id;
+  const precondition = { ...headers, 'If-Match': '"' + record.updatedAt + '"', 'Content-Type': 'application/json' };
+  const patch = () => fetch(path, { method: 'PATCH', headers: precondition, body: '{"visible":false}' });
+  assert.equal((await patch()).status, 200);
+  assert.equal((await patch()).status, 409);
+  assert.equal((await fetch(path, { method: 'DELETE', headers: precondition })).status, 409);
+  renew = viewer;
+  assert.equal((await fetch(path, { method: 'DELETE', headers })).status, 403);
+  assert.ok((await readFile(records, 'utf8')).includes(record.id));
+  renew = undefined;
+  actor = { ...editor, permissions: ['models','resource','admin'] };
+  const mounted = join(storageRoot, 'mounted');
+  await mkdir(mounted);
+  await writeFile(join(mounted, '片 01.glb'), Buffer.from('tiny'));
+  for (const uri of ['%E7%89%87%2001.glb?version=1', 'https://example.invalid/tile.glb']) {
+    await writeFile(join(mounted, 'tileset.json'), JSON.stringify({
+      asset: { version: '1.1' }, root: { boundingVolume: { sphere: [3400000,0,0,20] }, content: { uri } },
+    }));
+    const mount = await fetch(base + '/import-local', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: mounted }),
+    });
+    assert.equal(mount.status, 200);
+    const info = await mount.json() as { record: { stats: { anchorOrigin: number[] }; placementMode: string } };
+    assert.equal(info.record.placementMode, 'mapPick');
+    assert.deepEqual(info.record.stats.anchorOrigin, [3400000,0,0]);
+  }
+  actor = viewer;
+  assert.ok(!(await (await fetch(base + '/records')).text()).includes('localPath'));
 });

@@ -1,6 +1,5 @@
 import {
   closeSync,
-  createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
@@ -16,6 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { findSketchupSdk } from "../tools/sketchup-sdk-runtime.mjs";
+import { sendFileStream } from "./httpFile.ts";
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT_BYTES = 1024 * 1024;
@@ -358,35 +358,27 @@ export function createModelMiddleware(projectRoot: string, options: { converterR
           });
         }
         if (conversionBusy) return sendJson(response, 429, { ok: false, error: "已有模型正在转换，请等待当前任务完成后再试" });
-        conversionBusy = true;
-        ownsConversionSlot = true;
         converter = inspection.converter;
       }
 
       let declaredLength: number | undefined;
       try { declaredLength = contentLength(request); }
       catch (error) {
-        if (ownsConversionSlot) conversionBusy = false;
         const requestError = error instanceof RequestError ? error : new RequestError(400, "上传请求无效");
         return sendJson(response, requestError.status, { ok: false, error: requestError.message });
       }
       if (declaredLength !== undefined && declaredLength > MAX_UPLOAD_BYTES) {
-        if (ownsConversionSlot) conversionBusy = false;
         return sendJson(response, 413, { ok: false, error: "模型文件超过 1GB 上传限制" });
       }
 
       const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
       const jobRoot = resolve(cacheRoot, id);
       if (!isContainedBy(cacheRoot, jobRoot) || jobRoot === cacheRoot) {
-        if (ownsConversionSlot) conversionBusy = false;
         return sendJson(response, 500, { ok: false, error: "无法创建安全的模型转换任务目录" });
       }
-      mkdirSync(jobRoot, { recursive: false });
       const input = resolve(jobRoot, originalName);
       const output = extension === "glb" ? input : resolve(jobRoot, `${basename(originalName, extname(originalName))}.glb`);
       if (!isContainedBy(jobRoot, input) || !isContainedBy(jobRoot, output)) {
-        if (ownsConversionSlot) conversionBusy = false;
-        await safeRemoveJob(cacheRoot, jobRoot);
         return sendJson(response, 400, { ok: false, error: "模型文件名或输出路径无效" });
       }
 
@@ -401,7 +393,13 @@ export function createModelMiddleware(projectRoot: string, options: { converterR
       response.once("close", abortForResponseClose);
       request.socket.once("close", abortForResponseClose);
       let keepJob = false;
+      let createdJob = false;
       try {
+        // No await between the busy check and this reservation. Never remove a
+        // directory which failed to be created (it may belong to another job).
+        if (converter) { conversionBusy = true; ownsConversionSlot = true; }
+        try { mkdirSync(jobRoot, { recursive: false }); createdJob = true; }
+        catch { throw new RequestError(500, "无法创建模型任务目录，请检查磁盘空间和目录权限"); }
         await receiveUpload(request, input, controller.signal);
         if (extension !== "glb") {
           if (!converter) throw new Error("模型转换器状态已失效");
@@ -436,7 +434,7 @@ export function createModelMiddleware(projectRoot: string, options: { converterR
         response.off("close", abortForResponseClose);
         request.socket.off("close", abortForResponseClose);
         if (ownsConversionSlot) conversionBusy = false;
-        if (!keepJob) await safeRemoveJob(cacheRoot, jobRoot);
+        if (createdJob && !keepJob) await safeRemoveJob(cacheRoot, jobRoot);
       }
     }
 
@@ -457,7 +455,7 @@ export function createModelMiddleware(projectRoot: string, options: { converterR
     response.setHeader("Content-Type", "model/gltf-binary");
     response.setHeader("Cache-Control", "private, no-store");
     response.setHeader("Vary", "Cookie");
-    createReadStream(requested).pipe(response);
+    return sendFileStream(response, requested);
   };
 }
 

@@ -16,6 +16,8 @@ export type LibrarySettings = {
 };
 export type LibraryRecord = {
   version: 1; id: string; name: string; kind: LibraryKind; visible: boolean;
+  /** Legacy version-1 records start at revision 1 without a migration. */
+  revision?: number;
   createdAt: string; updatedAt: string; files: Record<string, LibraryFile>; settings: LibrarySettings;
 };
 export type SceneView = { position: number[]; direction: number[]; up: number[]; basemap: string; activeImageryId?: string; activeVideoId?: string };

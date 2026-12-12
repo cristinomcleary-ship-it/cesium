@@ -46,6 +46,11 @@ export type GaussianSplatStats = {
   anchorOrigin?: [number, number, number];
   /** True when the tileset already carries ECEF coordinates (georeferenced). */
   georeferenced: boolean;
+  /** Explicit native placement without inferred georeferencing. */
+  preserveNative?: boolean;
+  /** Original source coordinates subtracted before 24-bit encoding. */
+  sourceOrigin?: [number, number, number];
+  positionStep?: number;
 };
 
 export type GaussianSplatRecord = {

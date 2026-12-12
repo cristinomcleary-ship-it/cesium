@@ -1,5 +1,17 @@
 import type { IncomingMessage } from "node:http";
+import { readFile } from "node:fs/promises";
+import type { LibraryRecord } from "../../src/projectLibrary.ts";
 import type { Actor } from "./domain.ts";
+// Share only the decoded index for this exact file request. Authorization,
+// tombstones and filesystem bounds are deliberately not cached.
+const libraryReads = new WeakMap<IncomingMessage, { path: string; result: Promise<LibraryRecord> }>();
+export function readLibraryMetadata(req: IncomingMessage, path: string): Promise<LibraryRecord> {
+ const saved = libraryReads.get(req);
+ if (saved?.path === path) return saved.result;
+ const result = readFile(path, "utf8").then(data => JSON.parse(data) as LibraryRecord);
+ libraryReads.set(req, { path, result });
+ return result;
+}
 /** A server-only side channel. No header or payload field can supply this identity. */
 const trustedActors = new WeakMap<IncomingMessage, Actor>();
 const actorChecks = new WeakMap<IncomingMessage, () => Actor>();

@@ -8,14 +8,54 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit, unquote, parse_qs
 from .io import contained, load_json, write_json, utc_now
+from .job_state import ACTIVE, worker_alive
 
 
-def serve(config):
+def create_server(config):
     root = Path(config["output_dir"])
     processes = {}
     lock = threading.Lock()
     allowed = {"doctor", "prepare-scene", "extract-frames", "build-references", "localize", "refine", "track", "validate"}
-    origins = {f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (5173, 5198, 5199)}
+    origins = {f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (5173, 5198, 5199, 5289)}
+
+    def recent_jobs():
+        # Called under lock. Preserve historical files, including CLI jobs,
+        # and reconcile orphaned progress in the returned view only.
+        jobs = []
+        files = sorted((root / "jobs").glob("*/status.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in files[:20]:
+            try:
+                job = load_json(path)
+                if not isinstance(job, dict):
+                    raise ValueError("Invalid job record")
+            except (ValueError, OSError):
+                job = {"job_id": path.parent.name, "command": "—", "status": "FAILED", "error": "任务状态文件不可读"}
+            process = processes.get(path.parent.name)
+            running = process is not None and process.poll() is None
+            if running and job.get("status") not in ACTIVE:
+                # The child publishes its result before Python/GPU teardown.
+                # Keep the status view consistent with the POST admission gate.
+                job.update(status="RUNNING", phase="正在释放计算资源", can_cancel=False)
+            elif job.get("status") in ACTIVE:
+                job["can_cancel"] = running
+                if not job["can_cancel"] and not worker_alive(path.parent):
+                    job.update(status="INTERRUPTED", error="未检测到运行中的任务，请重新执行。")
+            jobs.append(job)
+        return jobs
+
+    def watch(job_id, process):
+        code = process.wait()
+        with lock:
+            processes.pop(job_id, None)
+            path = root / "jobs" / job_id / "status.json"
+            try:
+                status = load_json(path)
+                if status.get("status") in ACTIVE:
+                    status.update(status="FAILED", finished_at=utc_now(), error=f"计算进程异常退出（退出码 {code}），请重新执行。")
+                    write_json(path, status)
+            except (OSError, ValueError):
+                # recent_jobs also handles a missing, unreadable or stale marker.
+                pass
 
     class Handler(BaseHTTPRequestHandler):
         def end_headers(self):
@@ -50,12 +90,15 @@ def serve(config):
                         try:
                             product = load_json(root / name)
                             if name == "scene/scene_manifest.json":
+                                ready = product.get("status") == "ready" and bool(product.get("geometry_version"))
                                 product = {**{key: product.get(key) for key in ("status", "geometry_version", "appearance_version", "bounds", "geometry")},
-                                           "chunks": [{"uri": chunk["uri"]} for chunk in product.get("chunks", [])]}
+                                           "issues": product.get("issues", [])[:3],
+                                           "chunks": [{"uri": chunk["uri"]} for chunk in product.get("chunks", [])] if ready else []}
                             products[name] = product
                         except Exception as error:
                             products[name] = {"error": str(error)}
-                jobs = [load_json(p) for p in sorted((root / "jobs").glob("*/status.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]]
+                with lock:
+                    jobs = recent_jobs()
                 for job in jobs:
                     if "result" in job:
                         result = job.pop("result")
@@ -115,7 +158,8 @@ def serve(config):
                     if command not in allowed:
                         raise ValueError("Unknown command")
                     with lock:
-                        if any(process.poll() is None for process in processes.values()):
+                        if (any(process.poll() is None for process in processes.values()) or
+                                any(job.get("status") in ACTIVE for job in recent_jobs())):
                             return self.send_json(409, {"error": "已有任务运行，先等待或取消，避免缓存并发写入"})
                         job_id = str(uuid.uuid4())
                         folder = root / "jobs" / job_id
@@ -125,11 +169,18 @@ def serve(config):
                             argv += ["--time", str(float(request.get("time", 10.01)))]
                         if request.get("matcher") in ("sift", "aliked-lightglue"):
                             argv += ["--matcher", request["matcher"]]
-                        write_json(folder / "status.json", {"job_id": job_id, "command": command, "status": "QUEUED", "started_at": utc_now()})
-                        with (folder / "run.log").open("wb") as log:
-                            process = subprocess.Popen(argv, cwd=config["project_root"], stdout=log, stderr=subprocess.STDOUT,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        queued = {"job_id": job_id, "command": command, "status": "QUEUED", "started_at": utc_now()}
+                        write_json(folder / "status.json", queued)
+                        try:
+                            with (folder / "run.log").open("wb") as log:
+                                process = subprocess.Popen(argv, cwd=config["project_root"], stdout=log, stderr=subprocess.STDOUT,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        except Exception as error:
+                            queued.update(status="FAILED", finished_at=utc_now(), error=f"无法启动计算进程：{error}")
+                            write_json(folder / "status.json", queued)
+                            raise
                         processes[job_id] = process
+                        threading.Thread(target=watch, args=(job_id, process), daemon=True).start()
                     return self.send_json(202, {"job_id": job_id})
                 if pathname == "/api/cancel":
                     job_id = request.get("job_id")
@@ -152,12 +203,21 @@ def serve(config):
                 self.send_json(400, {"error": str(error)})
 
     port = int(config.get("runtime", {}).get("api_port", 5199))
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"AR V2 API http://127.0.0.1:{port} | viewer http://127.0.0.1:5173/ar-v2.html", flush=True)
+    class CalculationServer(ThreadingHTTPServer):
+        def server_close(self):
+            with lock:
+                for process in list(processes.values()):
+                    if process.poll() is None:
+                        process.terminate()
+            super().server_close()
+
+    return CalculationServer(("127.0.0.1", port), Handler)
+
+
+def serve(config):
+    server = create_server(config)
+    print(f"AR V2 API http://127.0.0.1:{server.server_port} | viewer http://127.0.0.1:5173/ar-v2.html", flush=True)
     try:
         server.serve_forever()
     finally:
-        for process in processes.values():
-            if process.poll() is None:
-                process.terminate()
         server.server_close()

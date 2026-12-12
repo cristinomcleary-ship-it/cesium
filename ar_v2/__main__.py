@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from .config import load_config, save_resolved
 from .io import utc_now, write_json
+from .job_state import worker_lease
 
 COMMANDS = {
     "doctor": ("doctor", "doctor"), "prepare-scene": ("scene", "prepare_scene"),
@@ -37,6 +38,11 @@ def main():
     if any(c not in "0123456789abcdef-" for c in job_id):
         raise ValueError("Invalid job id")
     status_path = Path(config["output_dir"]) / "jobs" / job_id / "status.json"
+    with worker_lease(status_path.parent):
+        return run_job(args, config, job_id, status_path)
+
+
+def run_job(args, config, job_id, status_path):
     status = {"job_id": job_id, "command": args.command, "status": "RUNNING", "started_at": utc_now(),
               "phase": args.command, "progress": {"kind": "stage", "completed": 0, "total": 1}, "acceptance": "not-validated"}
     config["_job_status_path"] = str(status_path)

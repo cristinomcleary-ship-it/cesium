@@ -9,7 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 const output = resolve(process.env.STARTUP_OUT || 'output/display-cad-startup-20261203');
 const candidate = resolve(process.env.CANDIDATE_BUILD || join(output, 'build'));
-const baseline = resolve('dist'), upstream = 'http://127.0.0.1:5289';
+const backendPort = Number(process.env.STARTUP_READONLY_PORT || 5289);
+assert(Number.isSafeInteger(backendPort) && backendPort > 0 && backendPort <= 65535);
+const baseline = resolve('dist'), upstream = 'http://127.0.0.1:' + backendPort;
 const port = Number(process.env.STARTUP_PORT || 5305), base = `http://127.0.0.1:${port}`;
 // Optional test-only view: keep baseline/candidate views identical even when the
 // baseline's initialization-roundoff bug prevents its saved view from restoring.
@@ -32,7 +34,7 @@ const server = createServer(async (req, res) => {
     res.end('{}'); return;
   }
   if (/^\/(?:__|models\/|machinery\/|cesium\/|sqljs\/)/.test(pathname)) {
-    const headers = { ...req.headers, host: '127.0.0.1:5289' }; delete headers.origin; delete headers.referer;
+    const headers = { ...req.headers, host: '127.0.0.1:' + backendPort }; delete headers.origin; delete headers.referer;
     const call = request(new URL(req.url, upstream), { method: req.method, headers }, reply => {
       if (controlledView && pathname === '/__library/records' && reply.statusCode === 200) {
         const chunks = []; reply.on('data', chunk => chunks.push(chunk));

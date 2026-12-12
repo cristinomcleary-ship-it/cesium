@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createServer as createViteServer } from "vite";
 import { createManagementStore, managementPlugin, type ManagementStoreOptions } from "../managementStore.ts";
@@ -37,6 +39,60 @@ async function fixture(options: ManagementStoreOptions = {}) {
     async close() { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); store.close(); rmSync(root, { recursive: true, force: true }); },
   };
 }
+
+test("streamed attachments keep their size and SHA-256 across chunks, HEAD and GET detect changes", async () => {
+  const f = await fixture();
+  try {
+    const text = "多段上传".repeat(90000);
+    const result = await f.upload(text);
+    assert.equal(result.status, 201);
+    const record = await result.json() as { url: string; id: string; size: number; sha256: string };
+    assert.equal(record.size, Buffer.byteLength(text));
+    assert.equal(record.sha256, (await import("node:crypto")).createHash("sha256").update(text).digest("hex"));
+    const head = await f.call(record.url, undefined, {}, "HEAD");
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), String(record.size));
+    assert.equal(await (await f.call(record.url)).text(), text);
+    writeFileSync(join(f.root, "management-files", record.id), Buffer.alloc(record.size));
+    const changed = await f.call(record.url);
+    assert.equal((await changed.json() as { code: string }).code, "EVIDENCE_CHANGED");
+    assert.equal((await f.call(record.url, undefined, {}, "HEAD")).status, changed.status);
+    assert.equal((await f.call("/__management/state")).status, 200);
+  } finally { await f.close(); }
+});
+
+test("large management snapshots preserve the JSON contract with and without negotiated gzip", async t => {
+  const f = await fixture({ now: () => "2026-12-12T00:00:00.000Z" });
+  t.after(() => f.close());
+  const db = new DatabaseSync(join(f.root, "management.sqlite"));
+  try {
+    const insert = db.prepare("INSERT INTO records VALUES (?, 'resources', ?, 1, ?)");
+    db.exec("BEGIN");
+    for (let n=0; n<1000; n++) {
+      const id = "r"+n;
+      insert.run(projectId, id, JSON.stringify({ id, projectId, revision:1, name:"model", status:"ready", kind:"equipment" }));
+    }
+    db.exec("COMMIT");
+  } finally { db.close(); }
+  const plain = await f.call("/__management/state", undefined, { "Accept-Encoding":"gzip;q=0, identity" });
+  assert.equal(plain.headers.get("content-encoding"), null);
+  const expected = await plain.text();
+  const wire = await new Promise<Buffer>((resolve, reject) => {
+    const req = httpRequest(f.base + "/__management/state", { headers: { "Accept-Encoding":"gzip, deflate" } }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.once("error", reject);
+      res.once("end", () => resolve(Buffer.concat(chunks)));
+    });
+    req.once("error", reject); req.end();
+  });
+  assert.equal(gunzipSync(wire).toString(),expected);
+  assert.ok(wire.length < Buffer.byteLength(expected));
+  t.diagnostic(`snapshot JSON ${Buffer.byteLength(expected)} bytes, gzip ${wire.length} bytes`);
+  const result = await f.call("/__management/commands", { type:"wbs.create", id:"wbs-1", projectId, idempotencyKey:"gzip-change", payload:{name:"test"} });
+  assert.equal(result.headers.get("content-encoding"),"gzip");
+  assert.equal((await result.json() as { collections:{ resources:unknown[] } }).collections.resources.length,1000);
+});
 
 test("real HTTP login limit starts a fresh enforced window after expiry and normalizes usernames", async t => {
   const f = await fixture();

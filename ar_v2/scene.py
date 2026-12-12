@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import numpy as np
+from .io import write_json
 
 CONVERTER_VERSION = "ar-v2-enu-scene-1"
 CONVENTION = "ENU metres baked into POSITION; no loader Y-up correction; +X east,+Y north,+Z up"
@@ -450,6 +451,9 @@ def prepare_scene(config: dict) -> dict:
     manifest_path = destination/"scene_manifest.json"
     sources = _Sources()
     manifest = {"schema_version": 1, "converter_version": CONVERTER_VERSION, "status": "preparing", "coordinateConvention": CONVENTION, "matrix_layout": "row-major", "issues": [], "missing": [], "chunks": []}
+    # Never advertise a completed version while replacing its named chunks.
+    # A killed worker leaves an explicitly incomplete scene.
+    write_json(manifest_path, manifest)
     try:
         origin = list(map(float, config["origin_wgs84"]))
         opts = dict(config.get("scene", {}))
@@ -497,7 +501,7 @@ def prepare_scene(config: dict) -> dict:
         manifest["appearance_version"] = _sha(_json_bytes({"schema": "ar-v2-appearance-1", "geometry_version": manifest["geometry_version"], "chunks": [c["appearance_sha256"] for c in manifest["chunks"]]}))
         manifest["appearance_contract"] = {"geometry_version": manifest["geometry_version"], "preserved": ["material PBR and extensions", "texture bytes and samplers", "UV and vertex colour", "alphaMode/alphaCutoff", "doubleSided"], "lighting": "renderer configuration must be recorded separately in reference_manifest"}
         manifest["status"] = "ready"
-        manifest_path.write_bytes(_json_bytes(manifest))
+        write_json(manifest_path, manifest)
         return manifest
     except Exception as error:
         manifest["status"] = "failed"
@@ -505,7 +509,7 @@ def prepare_scene(config: dict) -> dict:
         if isinstance(error, FileNotFoundError):
             manifest["missing"].append(str(error.filename))
         manifest["sources"] = [{"path": key, "sha256": value} for key, value in sorted(sources.hashes.items())]
-        manifest_path.write_bytes(_json_bytes(manifest))
+        write_json(manifest_path, manifest)
         if isinstance(error, ScenePreparationError):
             raise
         raise ScenePreparationError(str(error)) from error

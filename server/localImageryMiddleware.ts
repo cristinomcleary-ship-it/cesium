@@ -1,4 +1,5 @@
-import { createReadStream, existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { sendFileStream } from "./httpFile.ts";
 import { extname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -142,6 +143,6 @@ export function createLocalImageryMiddleware(projectRoot: string) {
     response.statusCode = 200;
     response.setHeader("Content-Type", contentType(source));
     response.setHeader("Cache-Control", "no-store");
-    createReadStream(source).pipe(response);
+    return sendFileStream(response, source);
   };
 }

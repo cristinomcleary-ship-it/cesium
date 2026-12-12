@@ -74,13 +74,21 @@ export class PositioningGateway {
     return { accepted: true as const, projectId: device.projectId, deviceId: device.deviceId, timestamp: sample.timestamp, receivedAt: time };
   }
   snapshot(projectId: string, visibleRecords: readonly RailSafetyRecord[], allRecords: readonly RailSafetyRecord[]): RailSafetyPositioningSnapshot {
-    const devices = visibleRecords.filter(record => record.projectId === projectId && record.status === "active" && record.definition?.kind === "guard" && record.definition.workArea?.deviceId).map(record => {
+    return this.prepareSnapshot(projectId, visibleRecords, allRecords)();
+  }
+  prepareSnapshot(projectId: string, visibleRecords: readonly RailSafetyRecord[], allRecords: readonly RailSafetyRecord[]) {
+    const bindings = visibleRecords.filter(record => record.projectId === projectId && record.status === "active" && record.definition?.kind === "guard" && record.definition.workArea?.deviceId).map(record => {
       const deviceId = record.definition.kind === "guard" ? record.definition.workArea!.deviceId! : "";
       const config = this.devices.find(d => d.projectId === projectId && d.guardId === record.id && d.deviceId === deviceId);
       const configured = !!config && this.bound(config, allRecords);
-      const sample = configured ? this.samples.getSample(projectId, deviceId) : undefined;
-      return { guardId: record.id, deviceId, configured, ...(sample ? { sample, receivedAt: this.received.get(JSON.stringify([projectId, deviceId])) } : {}) };
+      return { guardId: record.id, deviceId, configured };
     });
-    return { schemaVersion: 1, projectId, serverTime: new Date(this.now()).toISOString(), enabled: devices.some(device => device.configured), devices };
+    return (): RailSafetyPositioningSnapshot => {
+      const devices = bindings.map(({ guardId, deviceId, configured }) => {
+        const sample = configured ? this.samples.getSample(projectId, deviceId) : undefined;
+        return { guardId, deviceId, configured, ...(sample ? { sample, receivedAt: this.received.get(JSON.stringify([projectId, deviceId])) } : {}) };
+      });
+      return { schemaVersion: 1, projectId, serverTime: new Date(this.now()).toISOString(), enabled: devices.some(device => device.configured), devices };
+    };
   }
 }

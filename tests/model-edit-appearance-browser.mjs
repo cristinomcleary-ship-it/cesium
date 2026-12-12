@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, readdir } from 'node:fs/promises';
+import { createServer as portServer } from 'node:net';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'vite';
@@ -15,6 +16,8 @@ const output = resolve(process.env.MODEL_EDIT_BROWSER_OUT || 'output/model-edit-
 await mkdir(output, { recursive: true });
 const dataDir = await mkdtemp(join(output, 'isolated-data-'));
 for (const key of ['CESIUM_DATA_DIR', 'CESIUM_MANAGEMENT_DATA_DIR', 'CESIUM_SAFETY_DATA_DIR']) process.env[key] = dataDir;
+process.env.CESIUM_MODEL_CONVERTER_ROOT = dataDir;
+for (const key of ['CESIUM_POSITIONING_CONFIG_FILE', 'CESIUM_MACHINERY_TELEMETRY_CONFIG_FILE']) delete process.env[key];
 const require = createRequire(import.meta.url);
 const modulePath = process.env.PLAYWRIGHT_MODULE || (process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES
   ? join(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES, 'playwright') : 'playwright');
@@ -23,6 +26,16 @@ const report = { startedAt: new Date().toISOString(), classification: 'original-
   dataDir, productionDataReadOrModified: false, checks: [], pageErrors: [], screenshots: [] };
 let server, browser, context, page, origin, modelId;
 const modelName = 'Synthetic-bridge-component.glb';
+const uploads = [];
+
+async function disposablePort() {
+  const probe = portServer();
+  await new Promise((done, fail) => probe.once('error', fail).listen(0, '127.0.0.1', done));
+  const {port} = probe.address();
+  await new Promise(done => probe.close(done));
+  if ([5173,5199,5289].includes(port)) return disposablePort();
+  return port;
+}
 
 function syntheticModel() {
   const writer = new GlbWriter();
@@ -56,7 +69,7 @@ async function modelReady() {
 }
 async function modelState() {
   return page.evaluate(async id => {
-    const C = await import('/node_modules/.vite/deps/cesium.js'), viewer = window.__managementWorkspace.viewer;
+    const C = await window.__placementCesium(), viewer = window.__managementWorkspace.viewer;
     let model; for (let i=0;i<viewer.scene.primitives.length;i++) {
       const candidate = viewer.scene.primitives.get(i); if (candidate.id?.engineeringModelId === id) model = candidate;
     }
@@ -72,7 +85,7 @@ async function modelState() {
 }
 async function frameAndPick() {
   return page.evaluate(async id => {
-    const C = await import('/node_modules/.vite/deps/cesium.js'), viewer = window.__managementWorkspace.viewer;
+    const C = await window.__placementCesium(), viewer = window.__managementWorkspace.viewer;
     let model; for (let i=0;i<viewer.scene.primitives.length;i++) {
       const candidate=viewer.scene.primitives.get(i); if(candidate.id?.engineeringModelId===id) model=candidate;
     }
@@ -126,7 +139,8 @@ async function screenshot(name) {
 }
 
 try {
-  server=await createServer({server:{host:'127.0.0.1',port:0,hmr:false,watch:null}});await server.listen();await server.watcher.close();
+  const cacheDir = await mkdtemp(resolve('node_modules/.vite-model-acceptance-'));
+  server=await createServer({cacheDir,server:{host:'127.0.0.1',port:await disposablePort(),strictPort:true,hmr:false,watch:null}});await server.listen();await server.watcher.close();
   origin=`http://127.0.0.1:${server.httpServer.address().port}`;report.origin=origin;
   const launchOptions=process.env.BROWSER_LAUNCH_OPTIONS
     ? (await import(pathToFileURL(resolve(process.env.BROWSER_LAUNCH_OPTIONS)).href)).default
@@ -138,11 +152,54 @@ try {
   await context.route('**/__basemap/**', route => route.fulfill({ contentType: 'image/png',
     body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') }));
   page=await context.newPage();page.setDefaultTimeout(30000);
+  await page.addInitScript(() => {
+    window.__placementCesium = () => import(performance.getEntriesByType('resource').find(r => /\/deps\/cesium\.js(?:\?|$)/.test(r.name)).name);
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    const previews = window.__placementPreviews = [];
+    URL.createObjectURL = value => {
+      const url = create(value);
+      if (value instanceof File && /\.glb$/i.test(value.name)) previews.push({ name: value.name, url, revoked: 0 });
+      return url;
+    };
+    URL.revokeObjectURL = url => {
+      const preview = previews.find(item => item.url === url);
+      if (preview) preview.revoked++;
+      return revoke(url);
+    };
+  });
+  page.on('request', request => {
+    const {pathname} = new URL(request.url());
+    if (request.method() === 'POST' && (pathname === '/__models/import' || pathname.startsWith('/__library/records/'))) uploads.push(pathname);
+  });
+  // A regression must never leave a job in the developer's converter cache.
+  await page.route('**/__models/import?**', route => route.abort());
   page.on('pageerror',error=>report.pageErrors.push(error.message));
   await page.goto(origin,{waitUntil:'domcontentloaded',timeout:60000});await ready();
   report.browserVersion = browser.version();
   report.renderer = await page.evaluate(() => { const gl=window.__managementWorkspace.viewer.scene.context._gl;const ext=gl.getExtension('WEBGL_debug_renderer_info');return ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER); });
   await openModelTab();
+  await check('native-glb-preview-cancel-without-upload', async () => {
+    const name = 'cancel-without-server-job.glb';
+    const modelCount = () => page.evaluate(() => {
+      const p = window.__managementWorkspace.viewer.scene.primitives;
+      return Array.from({length:p.length}, (_, i)=>p.get(i)).filter(item=>item.id?.engineeringModelId).length;
+    });
+    const before = await modelCount();
+    await page.locator('#modelFile').setInputFiles({ name, mimeType:'model/gltf-binary', buffer:syntheticModel() });
+    assert.equal(await page.locator('#modelPlacement').inputValue(), 'mapPick');
+    await page.locator('#loadModel').click();
+    await page.locator('#modelPlacementPrompt').waitFor({state:'visible'});
+    const previews = await page.evaluate(() => window.__placementPreviews);
+    assert.equal(previews.length, 1); assert.match(previews[0].url, /^blob:/);
+    assert.equal(previews[0].revoked, 0); assert.equal(await modelCount(),before + 1);
+    assert.deepEqual(uploads, []);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#loadModel').disabled);
+    assert.equal(await page.evaluate(() => window.__placementPreviews[0].revoked), 1);
+    assert.equal(await modelCount(), before); assert.deepEqual(uploads, []); assert.deepEqual(await records(), []);
+    assert.deepEqual(await readdir(join(dataDir,'records')), []);
+    return { uploads:0, revoked:1, retainedModels:0, recordFolders:0 };
+  });
   await page.locator('#modelFile').setInputFiles({name:modelName,mimeType:'model/gltf-binary',buffer:syntheticModel()});
   const positionCategory = page.locator('details').filter({ has: page.locator('#modelPlacement') });
   if (await positionCategory.getAttribute('open') === null) await positionCategory.locator(':scope > summary').click();
@@ -150,6 +207,20 @@ try {
   await page.locator('#modelHeight').fill('10');await page.locator('#loadModel').click();
   await page.waitForFunction(()=>document.querySelector('#modelLoadStatus')?.textContent?.includes('已放置并保存'),undefined,{timeout:60000});
   modelId=(await records()).find(item=>item.name===modelName).id;await modelReady();
+  await check('native-glb-one-library-upload-and-released-preview', async () => {
+    const item = (await records()).find(r => r.id === modelId);
+    assert.deepEqual(uploads, ['/__library/records/'+modelId+'/files/source']);
+    assert.deepEqual(Object.keys(item.files), ['source']);
+    assert.equal(item.files.source.name, modelName);
+    const folder = join(dataDir,'records',modelId);
+    assert.deepEqual((await readdir(folder)).sort(), ['record.json','source']);
+    const saved = await readFile(join(folder,'source',modelName));
+    assert.deepEqual(saved, Buffer.from(syntheticModel()));
+    const previews = await page.evaluate(() => window.__placementPreviews);
+    assert.equal(previews.length, 2); assert.equal(previews[1].name, modelName);
+    assert.match(previews[1].url, /^blob:/); assert.equal(previews[1].revoked, 1);
+    return { uploadedBytes:saved.length, uploads, converterCalls:0, revoked:1 };
+  });
   await check('import-is-locked',async()=>{
     assert.equal(await page.locator('#modelTools').isVisible(),false);const before=await modelState();
     await dragModel();const after=await modelState();assert.deepEqual(after.matrix,before.matrix);assert.equal(after.guideCount,0);
@@ -199,6 +270,37 @@ try {
     await page.locator('[data-edit-mode="rotate"]').click();assert.equal((await modelState()).guideCount,1);
     await page.keyboard.press('Escape');assert.equal(await page.locator('#modelTools').isVisible(),false);assert.equal((await modelState()).guideCount,0);
     return {originalRestored:true,escapeLocked:true};
+  });
+  await check('model-relocation-cancelled-on-session-loss', async () => {
+    const saved = (await records()).find(r=>r.id === modelId);
+    await directoryAction('item-edit');
+    await page.locator('#relocateModel').click();
+    await page.locator('#modelPlacementPrompt').waitFor();
+    await page.evaluate(() => window.__managementWorkspace.ui.invalidateAccess());
+    await page.locator('#modelPlacementPrompt').waitFor({state:'hidden'});
+    await page.waitForFunction(() => !document.querySelector('#loadModel').disabled);
+    assert.equal(await page.locator('#modelTools').isVisible(), false);
+    assert.deepEqual((await records()).find(r=>r.id === modelId).settings.matrix, saved.settings.matrix);
+    await page.evaluate(() => window.__managementWorkspace.ui.refresh()); await ready();
+    return { editorLocked:true, matrixUnchanged:true };
+  });
+  await check('native-glb-preview-cancelled-on-session-loss', async () => {
+    await openModelTab();
+    const name = 'lost-session.glb';
+    await page.locator('#modelFile').setInputFiles({ name, mimeType:'model/gltf-binary', buffer:syntheticModel() });
+    assert.equal(await page.locator('#modelPlacement').inputValue(),'mapPick');
+    await page.locator('#loadModel').click();
+    await page.locator('#modelPlacementPrompt').waitFor();
+    await page.evaluate(() => window.__managementWorkspace.ui.invalidateAccess());
+    await page.locator('#modelPlacementPrompt').waitFor({state:'hidden'});
+    await page.waitForFunction(() => !document.querySelector('#loadModel').disabled);
+    assert.equal(await page.evaluate(() => window.__managementWorkspace.canEditSceneLibraryModels()),false);
+    await page.locator('#loadModel').click();
+    const previews = await page.evaluate(() => window.__placementPreviews);
+    assert.equal(previews.length,1); assert.equal(previews[0].name,name); assert.equal(previews[0].revoked,1);
+    assert.deepEqual(uploads, ['/__library/records/'+modelId+'/files/source']);
+    assert.deepEqual(await readdir(join(dataDir,'records')), [modelId]);
+    return { reimportBlocked:true, extraUploads:0, revoked:1 };
   });
   assert.deepEqual(report.pageErrors,[]);report.passed=true;
 } catch(error) {

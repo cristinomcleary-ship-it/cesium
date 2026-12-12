@@ -16,6 +16,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { createServer as portServer } from 'node:net';
 import { Cartesian3, Cartographic, Transforms, Math as CesiumMath } from 'cesium';
 
 const require = createRequire(import.meta.url);
@@ -34,12 +35,32 @@ await mkdir(output, { recursive: true });
 // network namespace. Supplying TEST_BASE_URL opts into an existing test server.
 let server;
 if (!baseURL) {
+  const workspace = process.cwd();
   const dataRoot = await mkdtemp(resolve(tmpdir(),'cesium-placement-'));
   process.env.CESIUM_DATA_DIR = resolve(dataRoot,'library');
   process.env.CESIUM_SAFETY_DATA_DIR = resolve(dataRoot,'safety');
   process.env.CESIUM_MANAGEMENT_DATA_DIR = resolve(dataRoot,'management');
-  const { createServer } = await import('vite');
-  server = await createServer({ server:{host:'127.0.0.1',port:0,hmr:false} });
+  if (!realSkp) process.env.CESIUM_MODEL_CONVERTER_ROOT = dataRoot;
+  for (const key of ['CESIUM_POSITIONING_CONFIG_FILE', 'CESIUM_MACHINERY_TELEMETRY_CONFIG_FILE']) delete process.env[key];
+  const { createServer, loadConfigFromFile } = await import('vite');
+  const { config } = await loadConfigFromFile({ command:'serve', mode:'development' },resolve(workspace,'vite.config.ts'));
+  // The importer and the library resolve their shared .model-cache synchronously
+  // at plugin registration. Keep synthetic jobs out of the developer's cache.
+  const plugins = config.plugins.map(plugin => {
+    if (!['engineering-models','persistent-project-library'].includes(plugin.name)) return plugin;
+    return {...plugin,configureServer(server) {
+      process.chdir(dataRoot);
+      try { return plugin.configureServer(server); } finally { process.chdir(workspace); }
+    }};
+  });
+  const probe = portServer();
+  await new Promise((done,fail)=>probe.once('error',fail).listen(0,'127.0.0.1',done));
+  const {port} = probe.address();
+  await new Promise(done=>probe.close(done));
+  assert.ok(![5173,5199,5289].includes(port));
+  const cacheDir = await mkdtemp(resolve('node_modules/.vite-placement-'));
+  server = await createServer({ ...config, configFile:false, plugins, cacheDir,
+    server:{host:'127.0.0.1',port,strictPort:true,hmr:false,watch:null} });
   await server.listen();
   baseURL = `http://127.0.0.1:${server.httpServer.address().port}`;
 }
@@ -85,6 +106,8 @@ let skpConversions = 0;
 await context.route('**/*',async route => {
   const url = new URL(route.request().url());
   if (url.origin !== new URL(baseURL).origin && !['blob:','data:'].includes(url.protocol)) return route.abort();
+  if (url.pathname.startsWith('/__basemap/')) return route.fulfill({ contentType:'image/png',
+    body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
   return route.continue();
 });
 if (!realSkp) await page.route('**/__models/status',async route => {
@@ -123,7 +146,32 @@ async function until(condition,message,timeout=30_000) {
   while(Date.now()-start<timeout) { try { const result = await condition(); if(result)return result; } catch(error){last=error;} await new Promise(resolve=>setTimeout(resolve,100)); }
   throw new Error(message+(last?`: ${last.message}`:''));
 }
-async function openModels() { await page.locator('.tab[data-tab="models"]').click(); }
+async function openModels() {
+  await page.waitForFunction(()=>window.__managementWorkspace?.ui?.getSnapshot()?.projectId);
+  await page.locator('[data-dock="editor"]').click();
+  const tab = page.locator('.tab[data-tab="models"]');
+  const toggle = page.locator('.function-centers-toggle');
+  if (!await tab.isVisible() && await toggle.isVisible()) await toggle.click();
+  if (!await tab.isVisible()) await page.locator('.function-center').filter({has:tab}).locator('summary').click();
+  await tab.click();
+}
+async function modelDirectory(id) {
+  const display = page.locator('.scene-display-panel');
+  if (!await display.isVisible()) await page.locator('[data-dock="display"]').click();
+  await display.locator('.sdp-tabs [data-action="view-categories"]').click();
+  const category = display.locator('.sdp-category').filter({hasText:'工程模型'});
+  await category.waitFor();
+  if (!await category.evaluate(node=>node.open)) await category.locator('summary').click();
+  const row = display.locator('.sdp-item[data-display-id="layer:'+id+'"]');
+  await row.waitFor();
+  return row;
+}
+async function startEditing(id) {
+  const row = await modelDirectory(id);
+  assert.equal(await page.locator('#modelTools').isVisible(),false,'New and restored models must be position-locked by default');
+  await row.locator('[data-action="item-edit"]').click();
+  await page.locator('#modelTools').waitFor();
+}
 async function choose(name) { await page.locator('#modelFile').setInputFiles({name,mimeType:'application/octet-stream',buffer:name.endsWith('.skp')?(realSkp || Buffer.from('mock SKP input; conversion substituted explicitly')):fixture}); }
 async function waitPending() { await until(async()=>await page.locator('#cesiumContainer canvas').first().evaluate(c=>c.style.cursor==='crosshair'),'Map placement did not become active',modelTimeout); }
 async function pointPlace(x=.38,y=.49) { const box=await page.locator('#cesiumContainer canvas').first().boundingBox(); assert.ok(box); await page.mouse.click(box.x+box.width*x,box.y+box.height*y); }
@@ -135,8 +183,7 @@ async function countRedPixels() {
 }
 async function visibleModelDifference(id) {
   const canvas = page.locator('#cesiumContainer canvas').first();
-  await page.locator('[data-dock="display"]').click();
-  await page.locator('.scene-display-panel [data-action="view-categories"]').click();
+  await modelDirectory(id);
   const toggle = page.locator('.sdp-item[data-display-id="layer:'+id+'"] [data-action="item-visibility"]');
   await page.waitForTimeout(2200); // Finish the application's post-placement camera flight.
   const visible = PNG.sync.read(await canvas.screenshot({path:resolve(output,'real-skp-visible.png')}));
@@ -162,6 +209,15 @@ try {
   assert.equal((await listing()).records.length,0,'No persistent record exists before map placement');
   await page.screenshot({path:resolve(output,'01-awaiting-map-pick.png')});
   await pointPlace();
+  const placed = await until(async()=>{const records=(await listing()).records;return records.length===1&&records[0];},'Picked model was not saved');
+  await startEditing(placed.id);
+  // The editor origin is serialized on the first actual transform. Exercise the
+  // adjustment and reset controls before verifying its persisted, unmoved origin.
+  await page.locator('#modelEditEast').fill('1');
+  await page.locator('#applyModelTransform').click();
+  await until(async()=>(await listing()).records[0].settings.editor?.east===1,'First adjustment was not persisted');
+  await page.locator('#resetModelTransform').click();
+  await until(async()=>(await listing()).records[0].settings.editor?.east===0,'First adjustment was not reset');
   const first = await until(async()=>{const records=(await listing()).records;return records.length===1&&records[0].settings.editor?records[0]:false;},'Placed model and editor origin were not saved');
   await until(async()=>await page.locator('#editingModelName').textContent()==='acceptance-offset-model.skp','Placed model not selected for editing');
   const renderedPixels = realSkp ? await visibleModelDifference(first.id) : await until(async()=>{const count=await countRedPixels();return count>50?count:false;},'Offset GLB was not visibly rendered in map');
@@ -177,6 +233,7 @@ try {
   const moved=await until(async()=>{const record=(await listing()).records.find(r=>r.id===first.id);return record?.settings.editor?.east===12.5&&record.settings.editor.north===-7?record:false;},'Transform was not saved');
   assert.equal(moved.settings.editor.up,3); assert.ok(Math.abs(moved.settings.editor.heading-35*Math.PI/180)<1e-8); assert.notDeepEqual(moved.settings.matrix,first.settings.matrix);
   await page.reload({waitUntil:'domcontentloaded'}); await openModels();
+  await startEditing(first.id);
   await until(async()=>Number(await page.locator('#modelEditEast').inputValue())===12.5,'Saved transform did not restore',60_000);
   assert.equal(Number(await page.locator('#modelEditNorth').inputValue()),-7); assert.equal(Number(await page.locator('#modelEditUp').inputValue()),3); assert.equal(Number(await page.locator('#modelEditHeading').inputValue()),35);
   passed('Translation and rotation persist across real page reload');
@@ -190,6 +247,7 @@ try {
   await until(async()=>{const record=(await listing()).records.find(r=>r.id===first.id);return record.settings.editor?.east===0&&record.settings.editor?.north===0&&JSON.stringify(record.settings.matrix)!==JSON.stringify(moved.settings.matrix);},'Relocation did not persist a new adjustment origin');
   passed('Existing model can be re-placed with a new map click');
 
+  await openModels();
   await choose('cancel-before-placement.skp'); await page.locator('#loadModel').click(); await waitPending(); await page.locator('#cancelModelLoad').click();
   await until(async()=>await page.locator('#loadModel').isEnabled(),'Cancel did not release import UI');
   assert.equal((await listing()).records.length,1);
@@ -199,15 +257,15 @@ try {
   await choose('acceptance-retained-model.glb'); await page.locator('#loadModel').click(); await waitPending(); await pointPlace(.46,.56);
   const both=await until(async()=>{const records=(await listing()).records;return records.length===2?records:false;},'Second native GLB was not placed');
   const retained=both.find(r=>r.id!==first.id); assert.ok(retained);
-  await page.locator('[data-dock="display"]').click();
+  await modelDirectory(retained.id);
   const display=page.locator('.scene-display-panel');
-  await display.locator('[data-action="view-categories"]').click();
   const firstRow=display.locator('.sdp-item').filter({hasText:first.name}); const retainedRow=display.locator('.sdp-item').filter({hasText:retained.name});
   await firstRow.locator('input[data-select-item]').check(); await retainedRow.locator('input[data-select-item]').check();
   const deletedDisplayId=await firstRow.getAttribute('data-display-id'); const retainedDisplayId=await retainedRow.getAttribute('data-display-id');
   await display.locator('[data-action="create-group"]').click(); await display.locator('[data-role="group-name"]').fill('Browser acceptance group'); await display.locator('[data-action="save-group"]').click();
   const group=display.locator('.sdp-group').filter({hasText:'Browser acceptance group'}); assert.equal(await group.locator('.sdp-item').count(),2);
   let failDelete = true;
+  page.on('dialog', dialog=>dialog.accept());
   await page.route(`**/__library/records/${first.id}`,async route=> {
     if (failDelete && route.request().method()==='DELETE') {failDelete=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Intentional acceptance-test delete failure'})});}
     return route.continue();

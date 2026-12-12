@@ -9,7 +9,7 @@ import { RailSafetyPanel, type PresentationFallDemoSession } from './railSafetyP
 import type { RailSafetyFallDemoSnapshot } from './railSafetyFallDemo';
 import type { MachineryMetadata } from './machineryTypes';
 import { MANAGEMENT_API, type ManagementCommandType } from './managementTypes';
-import type { ManagementSession, ManagementSnapshot } from './managementTypes';
+import type { ManagementRecord, ManagementSession, ManagementSnapshot } from './managementTypes';
 import type { ManagementFieldContext, ManagementSceneContext } from './managementSceneTypes';
 import type { FieldObjectReference } from './railwayWorkflowTypes';
 import type { RailSafetyRiskSnapshot } from './railSafetyRiskTypes';
@@ -311,11 +311,36 @@ export class ManagementWorkspace {
     return this.machineryRefresh;
   }
 
+  /** The render loop only needs identity and rights, never the equipment catalogue. */
+  getWorkbenchSceneContext() {
+    const canView = !this.disposed && !!this.session?.permissions.includes('models') && this.data?.projectId === 'safety:project';
+    return { projectId: this.data?.projectId, actorId: this.session?.userId, canView, canEdit: canView && !!this.session?.permissions.includes('resource') };
+  }
+
+  private taskScopeKey: string | null = null;
+  getTaskScopeKey() { return this.taskScopeKey; }
+
+  getGaussianSplatContext() {
+    const context = this.getWorkbenchSceneContext();
+    if (!context.canView || !context.projectId || !context.actorId || !this.getWorkbenchLayerAccess().models) return null;
+    const member = this.data?.members?.find(item => item.id === context.actorId);
+    if (member?.taskIds !== undefined || member?.active === false) return null;
+    return { projectId: context.projectId, actorId: context.actorId, canEdit: context.canEdit,
+      canImportLocal: context.canEdit && !!this.session?.permissions.includes('admin') };
+  }
+
+  private equipmentCache?: { snapshot?: ManagementSnapshot; revision?: number; actorId?: string; canView: boolean;
+    resources: ReturnType<typeof sceneMachineryResources>; records: ManagementRecord[] };
   getWorkbenchMachineryState() {
-    const canView = !!this.session?.permissions.includes('models') && this.data?.projectId === 'safety:project';
-    const resources = sceneMachineryResources(this.data?.projectId, this.data?.collections.resources ?? [], canView);
-    return { projectId: this.data?.projectId, actorId: this.session?.userId, canView, canEdit: canView && !!this.session?.permissions.includes('resource'),
-      resources, records: resources.filter(item => item.machinery).map(item => item.record),
+    const scope = this.getWorkbenchSceneContext();
+    let cache = this.equipmentCache;
+    if (!cache || cache.snapshot !== this.data || cache.revision !== this.data?.revision
+      || cache.actorId !== scope.actorId || cache.canView !== scope.canView) {
+      const resources = sceneMachineryResources(scope.projectId, this.data?.collections.resources ?? [], scope.canView);
+      this.equipmentCache = cache = { snapshot: this.data, revision: this.data?.revision, actorId: scope.actorId, canView: scope.canView,
+        resources, records: resources.filter(item => item.machinery).map(item => item.record) };
+    }
+    return { ...scope, resources: cache.resources, records: cache.records,
       status: this.machineryStatus, panelOpen: this.machinery.isOpen, hasDraft: this.machinery.hasDraft, picking: this.machinery.isPicking };
   }
 
@@ -324,7 +349,7 @@ export class ManagementWorkspace {
 
   /** Match the existing library PATCH authorization; preview never grants write access. */
   canEditSceneLibraryModels() {
-    return !!this.session?.permissions.includes('admin') && this.getWorkbenchLayerAccess().models;
+    return this.getWorkbenchSceneContext().canView && !!this.session?.permissions.includes('admin') && this.getWorkbenchLayerAccess().models;
   }
 
   getWorkbenchDisplayObjects() {
@@ -334,7 +359,7 @@ export class ManagementWorkspace {
 
   /** Capture the displayed revision so a stale row cannot delete a newer or different-project object. */
   getDisplayObjectRemoval(kind: string, id: string): { remove: () => Promise<void>; detail: string } | undefined {
-    const state = this.getWorkbenchMachineryState();
+    const state = this.getWorkbenchSceneContext();
     if (this.disposed || !state.canEdit) return;
     const projectId = this.data!.projectId, actorId = this.session!.userId, generation = this.machineryContextGeneration;
     const collection = kind === 'machine' ? 'resources' : 'railSafety';
@@ -711,11 +736,14 @@ export class ManagementWorkspace {
     if (!this.machinery || !this.railSafety) return;
     // Camera, video progress and model-quality updates do not change saved machine inputs.
     // Record revisions, access changes and workspace lifecycle transitions still sync immediately.
-    const signature = JSON.stringify([this.data?.projectId, this.data?.revision, this.session?.userId, this.session?.permissions, this.active, this.mode, this.disposed]);
+    const tasks = this.data?.members?.find(member => member.id === this.session?.userId)?.taskIds;
+    this.taskScopeKey = tasks ? JSON.stringify([...tasks].sort()) : null;
+    const signature = JSON.stringify([this.data?.projectId, this.data?.revision, this.session?.userId, this.session?.permissions, tasks, this.active, this.mode, this.disposed]);
     if (signature === this.machineryContextSignature) return;
     this.machineryContextSignature = signature;
     const sceneProject = this.data?.projectId === 'safety:project';
-    const machineryResources = sceneMachineryResources(this.data?.projectId, this.data?.collections.resources ?? [], sceneProject && !!this.session?.permissions.includes('models'));
+    this.equipmentCache = undefined;
+    const machineryResources = this.getWorkbenchMachineryState().resources;
     if (this.selectedMachineryId && !machineryResources.some(item => item.record.id === this.selectedMachineryId)) this.selectedMachineryId = undefined;
     if (this.selectedFieldObject?.kind === 'resources' && !machineryResources.some(item => item.record.id === this.selectedFieldObject!.id)) this.selectedFieldObject = undefined;
     this.safety.setManagementResourceAccess({ models: sceneProject && !!this.session?.permissions.includes('models'), files: sceneProject && !!this.session?.permissions.includes('files'), media: sceneProject && !!this.session?.permissions.includes('media') });

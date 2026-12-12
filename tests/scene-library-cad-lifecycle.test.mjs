@@ -127,6 +127,29 @@ test('startup publishes the catalogue but waits for project permissions before l
   assert.equal(f.imports.length, 1);
 });
 
+test('an early presentation during CAD compilation can return to the saved workbench and never becomes the saved pose', async () => {
+  const f = fixture();
+  Object.assign(f.camera, { position: new Cartesian3(), direction: new Cartesian3(0, 0, -1),
+    up: new Cartesian3(0, 1, 0), right: new Cartesian3(1, 0, 0), transform: Matrix4.clone(Matrix4.IDENTITY),
+    frustum: new PerspectiveFrustum(), lookAtTransform() {} });
+  f.camera.setView = options => {
+    f.setViews.push(options);
+    Cartesian3.clone(options.destination, f.camera.position);
+    Cartesian3.clone(options.destination, f.camera.positionWC);
+  };
+  const started = f.owner.start();
+  await f.owner.sceneReady;
+  await f.loadStarted.promise;
+  f.owner.beginPresentationCamera();
+  assert.equal(f.setViews.length, 1);
+  f.camera.position.x = 44; f.camera.positionWC.x = 44;
+  f.compile.resolve(); await started;
+  assert.equal(f.setViews.length, 1); assert.equal(f.camera.position.x, 44);
+  assert.deepEqual(f.owner.lastMapView.position, f.view.position);
+  f.owner.endPresentationCamera();
+  assert.equal(f.camera.position.x, f.view.position[0]);
+});
+
 test('startup overlaps two independent loads but keeps CAD behind the complete model dependency barrier', async () => {
   const f = fixture({ savedView: false });
   const records = ['Model', 'Model', 'Model', '3D Tiles', 'CAD', 'CAD'].map((kind, i) => ({ ...f.record, id: `source-${i}`, kind }));
@@ -138,6 +161,8 @@ test('startup overlaps two independent loads but keeps CAD behind the complete m
     await gates.get(id).promise; active--; finished.add(id);
   };
   const started = f.owner.start();
+  let sceneReady = false;
+  void f.owner.sceneReady.then(() => { sceneReady = true; });
   const turn = () => new Promise(resolve => setImmediate(resolve));
   await turn(); assert.deepEqual(startedIds, ['source-3']);
   gates.get('source-3').resolve(); await turn();
@@ -145,7 +170,9 @@ test('startup overlaps two independent loads but keeps CAD behind the complete m
   gates.get('source-0').resolve(); await turn(); assert.equal(startedIds.at(-1), 'source-2');
   gates.get('source-2').resolve(); await turn();
   assert(!startedIds.includes('source-4'), 'model-dependent CAD must wait for the remaining model');
+  assert.equal(sceneReady, false);
   gates.get('source-1').resolve(); await turn(); assert.equal(startedIds.at(-1), 'source-4');
+  assert.equal(sceneReady, true);
   assert(!startedIds.includes('source-5'), 'CAD compilation stays serial');
   gates.get('source-4').resolve(); await turn(); gates.get('source-5').resolve(); await started;
   assert.equal(peak, 2); assert.equal(finished.size, records.length);
@@ -499,6 +526,9 @@ test('cancelled, unauthorized and failed library deletes retain display preferen
     if (failure === 'network') globalThis.fetch = async () => { throw new Error('offline'); };
     if (failure === 'server') globalThis.fetch = async () => Response.json({ error: 'storage unavailable' }, { status: 503 });
     assert.equal(await f.owner.delete(f.record.id), false, failure);
+    const directoryDelete = f.owner.delete(f.record.id, true, { throwOnFailure: true });
+    if (failure === 'cancel') assert.equal(await directoryDelete, false);
+    else await assert.rejects(directoryDelete, /权限|offline|storage unavailable/);
     assert.equal(completed, 0, failure); assert.equal(f.owner.records.has(f.record.id), true, failure);
   }
 });

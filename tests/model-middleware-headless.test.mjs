@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, readdirSync, rmSync, writeFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +79,22 @@ test('verified independent headless converter runs and returns conversion diagno
     const imported = await response.json();
     assert.equal(imported.converted, true); assert.deepEqual(imported.warnings, ['fixture diagnostic']);
     assert.deepEqual(Buffer.from(await (await fetch(new URL(imported.url, base))).arrayBuffer()), glb);
+  });
+});
+
+test('a failed job directory does not retain the conversion slot or remove another file', async () => {
+  await serverFixture(directory => {
+    const script = join(directory, 'converter.mjs');
+    writeFileSync(script, `import {writeFileSync} from 'node:fs';writeFileSync(process.argv[3], Buffer.from('${glb.toString('base64')}','base64'));`);
+    return { skp: { executable: process.execPath, args: [script, '{input}', '{output}'], headless: true, validated: true } };
+  }, async (base, directory) => {
+    const cache = join(directory, '.model-cache');
+    const convert = () => fetch(base + '/__models/import?extension=skp', { method: 'POST', body: 'SKP fixture' });
+    rmdirSync(cache); writeFileSync(cache, 'foreign file');
+    assert.equal((await convert()).status, 500);
+    assert.equal((await (await fetch(base + '/__models/status')).json()).busy, false);
+    unlinkSync(cache); mkdirSync(cache);
+    assert.equal((await convert()).status, 200);
   });
 });
 
