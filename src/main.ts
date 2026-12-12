@@ -103,6 +103,7 @@ import { bindRecordingArNavigation } from './recordingArNavigation';
 import { combinedSceneBounds, presentationOverrides, viewLayerVisible, type PresentationView } from './scenePresentationViews';
 import { prepareWorkbenchLeave } from './workbenchNavigation';
 import { UndergroundPipelinesController } from './undergroundPipelines/controller';
+import { GaussianSplatsController } from './gaussianSplats/controller';
 import { LiveCameraDisplay } from './liveCameraDisplay';
 import { LiveCameraNavigation } from './liveCameraNavigation';
 import { captureLiveCameraPose } from './liveCameraProjection';
@@ -110,6 +111,7 @@ import { LiveCameraSetup } from './liveCameraSetup';
 
 let temporaryWorks: TemporaryWorksPanel | undefined;
 let undergroundPipelines: UndergroundPipelinesController | undefined;
+let gaussianSplats: GaussianSplatsController | undefined;
 let surfaceEdits: SurfaceEditController | undefined;
 let engineeringComponents: EngineeringComponentsController | undefined;
 let modelContactOcclusion: ModelContactOcclusionController | undefined;
@@ -149,6 +151,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button class="tab" data-tab="machinery" data-label="施工机械">${workbenchIcon('machinery')}施工机械</button>
         <button class="tab" data-tab="rail-safety" data-label="邻近营业线管控">${workbenchIcon('safety')}邻近营业线管控</button>
         <button class="tab" data-tab="tiles" data-label="倾斜摄影">${workbenchIcon('tiles')}倾斜摄影</button>
+        <button class="tab" data-tab="gaussian-splats" data-label="高斯泼溅">${workbenchIcon('splats')}高斯泼溅</button>
         <button class="tab" data-tab="gis" data-label="GIS 数据">${workbenchIcon('gis')}GIS 数据</button>
         <button class="tab" data-tab="videoar" data-label="视频 AR">${workbenchIcon('video')}视频 AR</button>
         <button class="tab" data-tab="live-cameras" data-label="监控机位">${workbenchIcon('video')}监控机位</button>
@@ -217,6 +220,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         </section>
         <section class="panel" data-panel="temporary-works" aria-label="临建规划"></section>
         <section class="panel" data-panel="underground-pipelines" aria-label="地下管线"></section>
+        <section class="panel" data-panel="gaussian-splats" aria-label="高斯泼溅"></section>
         <section class="panel" data-panel="live-cameras" aria-label="监控机位"></section>
         <section class="panel" data-panel="machinery"><h2>施工机械</h2><p>在当前 Cesium 场景放置吊机、桩机与挖机。右侧面板编辑尺寸与位置，保存到同一工程资源台账。</p><p>关闭编辑面板或切换功能后，已保存的机械仍显示在场景中。可在右侧“场景显示 → 施工机械”中定位和管理全部机械。</p></section>
         <section class="panel" data-panel="rail-safety"><h2>邻近营业线管控</h2><p>定义防护人员站位与责任区、铁路设备及线路安全限界，配置机械施工分类、工作范围、倾覆范围、活动范围与分类区域，实时提示越级和越界报警。</p><p>尺寸单位 m。范围与人员位置由用户定义；相交结果为当前参数下的平面几何筛查。</p><button type="button" id="reopenRailSafety" class="text-button">打开管控面板</button></section>
@@ -788,6 +792,7 @@ videoArFusion.onShowProjectionModels = () => {
   const models = imports.filter(item => item.kind === "3D Tiles");
   for (const item of models) if (!item.visible) setImportVisibility(item, true, { silent: true, deferRender: true });
   renderLayers(); viewer.scene.requestRender();
+  void gaussianSplats?.synchronize();
   return models.length;
 };
 
@@ -925,6 +930,7 @@ photogrammetryEditor = new PhotogrammetryEditor(viewer, document.body, {
     modelQualityTrackers.get(id)?.invalidateView();
     videoArFusion.invalidateProjection('photogrammetry-transform-changed');
     renderLayers(); viewer.scene.requestRender();
+  void gaussianSplats?.synchronize();
   },
   notify: toast,
 });
@@ -1190,6 +1196,7 @@ function beginPhotogrammetryEditing(item: ImportRecord): void {
   if (modelLoadBusy || modelPlacementPending || photogrammetryEditor?.busy) { toast('请先完成当前模型操作。', true); return; }
   if (temporaryWorks?.close() === false) return;
   if (photogrammetryEditor && !photogrammetryEditor.cancel()) return;
+  if (gaussianSplats && !gaussianSplats.cancelPoseEditor()) { toast('请等待高斯泼溅位置保存完成。', true); return; }
   surfaceEdits?.close(); engineeringComponents?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
   // AR may own a temporary matrix. Recover the map matrix before taking the edit snapshot.
   videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
@@ -1720,6 +1727,55 @@ try {
 } catch (error) {
   console.error('[Underground pipelines] Initialization failed without changing existing modules', error);
   document.querySelector<HTMLButtonElement>('[data-tab="underground-pipelines"]')!.disabled = true;
+}
+
+try {
+  gaussianSplats = new GaussianSplatsController({
+    viewer,
+    root: $('[data-panel="gaussian-splats"]'),
+    canAccess: () => {
+      const access = managementWorkspace?.getWorkbenchLayerAccess();
+      return !access || access.models;
+    },
+    beginInteractionSession: () => {
+      if (modelLoadBusy || modelPlacementPending || modelPlacementSaving || modelEditor.isEditing || photogrammetryEditor?.isOpen
+        || engineeringComponents?.isPicking || document.body.classList.contains('workbench-machinery-open') || videoModelOverlay?.active)
+        throw new Error('请先完成模型、摄影或机械的当前编辑，再在场景中点选高斯泼溅位置。');
+      if (markupTools?.hasActiveInteraction) throw new Error('请先完成或取消当前标绘，再点选高斯泼溅位置。');
+      if (temporaryWorks?.close() === false) throw new Error('请先保存或取消临建草稿。');
+      viewer.camera.cancelFlight(); surfaceEdits?.close(); engineeringComponents?.close();
+      const restores: Array<() => void> = [], restore = () => { for (const resume of restores.splice(0).reverse()) resume(); };
+      try { restores.push(modelEditor.suspendInteractions()); const markup = markupTools?.suspendInteractions(); if (markup) restores.push(markup); }
+      catch (error) { restore(); throw error; }
+      return restore;
+    },
+    acquirePoseEditor: () => {
+      if (modelLoadBusy || modelPlacementPending || modelPlacementSaving || photogrammetryEditor?.busy) {
+        throw new Error('请先完成当前模型或倾斜摄影操作。');
+      }
+      if (temporaryWorks?.close() === false) throw new Error('请先保存或取消临建草稿。');
+      if (photogrammetryEditor && !photogrammetryEditor.cancel()) throw new Error('倾斜摄影位置正在保存，请稍候。');
+      surfaceEdits?.close(); engineeringComponents?.close(); modelEditor.endEditing(); modelAppearancePanel.close();
+      videoModelOverlay?.setPanelActive(false); videoArFusion.setPanelActive(false);
+      const restores: Array<() => void> = [];
+      const release = () => { for (const restore of restores.splice(0).reverse()) { try { restore(); } catch (error) { console.warn('[Gaussian splat editor] Restore failed', error); } } };
+      try {
+        restores.push(sceneEffectsCoordinator.acquire());
+        restores.push(modelEditor.suspendInteractions());
+        const markup = markupTools?.suspendInteractions(); if (markup) restores.push(markup);
+        return release;
+      } catch (error) { release(); throw error; }
+    },
+    onChanged: scheduleSceneDisplay,
+    onVisibilityChange: (id, visible) => sceneDisplayPanel?.setVisibility([`gaussian-splat:${id}`], visible),
+    toast,
+  });
+  const splatsController = gaussianSplats;
+  onPageDispose(() => splatsController.destroy());
+} catch (error) {
+  console.error('[Gaussian splats] Initialization failed without changing existing modules', error);
+  const tab = document.querySelector<HTMLButtonElement>('[data-tab="gaussian-splats"]');
+  if (tab) tab.disabled = true;
 }
 
 try {
@@ -2879,7 +2935,13 @@ $("#loadModel").addEventListener("click", async () => {
     toast(result.converted ? `${extension.toUpperCase()} 已转换并放置，位置已锁定` : "模型已加载，点击“调整位置”后可编辑");
   } catch (error) {
     const cancelled = controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
-    const message = cancelled ? "模型导入或放置已取消，未加入场景资料" : error instanceof Error ? error.message : "模型加载失败";
+    const rawMessage = error instanceof Error ? error.message : "模型加载失败";
+    const isGaussianSpzError = /SPZ|KHR_gaussian_splatting/i.test(rawMessage);
+    const message = cancelled
+      ? "模型导入或放置已取消，未加入场景资料"
+      : isGaussianSpzError
+        ? `${rawMessage}（提示：这是 3D 高斯泼溅文件，请切换到“数据资源中心 → 高斯泼溅”面板导入，系统会自动安全切片加载。）`
+        : rawMessage;
     updateModelLoadUi(message, !cancelled);
     toast(message, !cancelled);
   }
@@ -2971,6 +3033,7 @@ document.querySelectorAll<HTMLButtonElement>(".tab").forEach((tab) => tab.addEve
   if (activeToolTitle) activeToolTitle.textContent = tab.dataset.label ?? tab.textContent?.trim() ?? "当前功能";
   if (tab.dataset.tab === "temporary-works") temporaryWorks?.open();
   if (tab.dataset.tab === "underground-pipelines") undergroundPipelines?.open();
+  if (tab.dataset.tab === "gaussian-splats") void gaussianSplats?.open();
   if (tab.dataset.tab === "live-cameras") {
     const id = requestedCameraSetupId;
     const navigation = workbenchNavigationGeneration;
@@ -3705,13 +3768,14 @@ function openPresentationAction(action: ScenePresentationAction): void {
 function canLeaveWorkbench(target?: string): boolean {
   if (photogrammetryEditor?.busy) { toast('摄影位置正在保存，请完成后再切换。', true); return false; }
   if (target !== 'underground-pipelines' && undergroundPipelines && !undergroundPipelines.canLeave()) return false;
+  if (target !== 'gaussian-splats' && gaussianSplats && !gaussianSplats.canLeave()) return false;
   const allowed = prepareWorkbenchLeave(target, {
     modelBusy: modelLoadBusy || modelPlacementPending || modelPlacementSaving,
     markupPicking: markupTools?.hasActiveInteraction ?? false,
     closeTemporaryWorks: () => temporaryWorks?.close() ?? true,
     notify: message => toast(message, true),
   });
-  if (allowed) { if (target !== 'underground-pipelines') undergroundPipelines?.leave(); surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
+  if (allowed) { if (target !== 'underground-pipelines') undergroundPipelines?.leave(); if (target !== 'gaussian-splats') gaussianSplats?.leave(); surfaceEdits?.close(); engineeringComponents?.close(); photogrammetryEditor?.cancel(); }
   return allowed;
 }
 
@@ -3777,6 +3841,17 @@ function syncSceneDisplay(): void {
       edit: state?.canEdit && access?.files ? () => { if (openExistingEditor('underground-pipelines')) undergroundPipelines?.editPlan(plan.id); } : undefined,
       removalConfirmedByHost: true,
       remove: state?.canEdit && access?.files ? () => undergroundPipelines?.removePlan(plan.id) ?? false : undefined,
+    });
+  }
+  for (const splat of gaussianSplats?.getDisplayItems() ?? []) {
+    items.push({
+      id: `gaussian-splat:${splat.id}`, name: splat.name, category: '高斯泼溅', detail: splat.detail,
+      visible: splat.visible, visibilityAvailable: splat.available,
+      locate: () => gaussianSplats?.locateRecord(splat.id),
+      editLabel: '调整位置',
+      edit: () => { if (openExistingEditor('gaussian-splats')) gaussianSplats?.editRecord(splat.id); },
+      removalConfirmedByHost: true,
+      remove: () => gaussianSplats?.removeRecord(splat.id) ?? false,
     });
   }
   surfaceEdits?.setContext(state?.canView && access?.files && state.projectId ? JSON.stringify([state.projectId, state.actorId ?? null]) : null, Boolean(state?.canEdit && access?.files));
@@ -3873,6 +3948,7 @@ function applySceneDisplay(overrides: Record<string,boolean>, labelsVisible: boo
     return;
   }
   for (const plan of undergroundPipelines?.getDisplayItems() ?? []) undergroundPipelines?.setPlanVisible(plan.id, overrides[`pipeline:${plan.id}`] ?? plan.visible);
+  if (typeof gaussianSplats !== 'undefined') for (const splat of gaussianSplats?.getDisplayItems() ?? []) gaussianSplats?.setRecordVisible(splat.id, overrides[`gaussian-splat:${splat.id}`] ?? splat.visible);
   for (const plan of surfaceEdits?.getDisplayItems() ?? []) surfaceEdits?.setPlanVisible(plan.id, overrides[`surface-edit:${plan.id}`] ?? plan.visible);
   applyPendingCadDisplay();
   for (const plan of temporaryWorks?.getDisplayItems() ?? []) {
@@ -4108,6 +4184,7 @@ void sceneLibraryStartup.then(() => {
   focusPresentationView();
   publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
+  void gaussianSplats?.synchronize();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
 }).catch(error => {
   pendingPresentationView = undefined;

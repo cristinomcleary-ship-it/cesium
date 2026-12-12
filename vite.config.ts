@@ -1,6 +1,7 @@
 import { cesiumOwnedClippingShaderPlugin } from "./server/cesiumOwnedClippingShader";
 import { managementPlugin } from "./server/managementStore";
 import { undergroundPipelinesPlugin } from "./server/undergroundPipelines";
+import { gaussianSplatsPlugin } from "./server/gaussianSplats";
 import { hasLiveCamera, liveCamerasPlugin } from "./server/liveCameras";
 import { liveCameraPosesPlugin } from "./server/liveCameraPoses";
 import { engineeringComponentsAssetsPlugin } from "./server/engineeringComponentsAssets";
@@ -491,6 +492,7 @@ export default defineConfig({
     liveCamerasPlugin(),
     liveCameraPosesPlugin(hasLiveCamera),
     undergroundPipelinesPlugin(),
+    gaussianSplatsPlugin(),
     engineeringComponentsAssetsPlugin(),
     safetySpatialPlugin(),
     modelOptimizationPlugin(),

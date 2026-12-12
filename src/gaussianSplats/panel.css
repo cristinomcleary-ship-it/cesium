@@ -1,0 +1,225 @@
+.gs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gs-card {
+  border: 1px solid rgba(110, 152, 206, 0.24);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(14, 24, 40, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gs-card > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #e4f0ff;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gs-card > summary::after {
+  content: '▾';
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.gs-card:not([open]) > summary::after {
+  content: '▸';
+}
+
+.gs-dropzone {
+  border: 1px dashed rgba(67, 215, 255, 0.45);
+  border-radius: 10px;
+  padding: 14px 12px;
+  text-align: center;
+  cursor: pointer;
+  background: rgba(20, 38, 62, 0.45);
+  transition: border-color 0.16s ease, background 0.16s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gs-dropzone:hover,
+.gs-dropzone.dragging {
+  border-color: #43d7ff;
+  background: rgba(30, 62, 98, 0.55);
+}
+
+.gs-dropzone.selected {
+  border-style: solid;
+  border-color: #45e2a8;
+}
+
+.gs-dropzone strong {
+  font-size: 13px;
+  color: #eef6ff;
+  word-break: break-all;
+}
+
+.gs-dropzone small {
+  font-size: 12px;
+  color: #93b0d0;
+}
+
+.gs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gs-grid label,
+.gs-card > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #b7cce6;
+}
+
+.gs-grid input,
+.gs-grid select,
+.gs-card input,
+.gs-card select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.gs-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gs-actions button {
+  flex: 1 1 auto;
+}
+
+.gs-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #9bc0e6;
+}
+
+.gs-status.is-error {
+  color: #ff9a9a;
+}
+
+.gs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gs-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #88a4c4;
+}
+
+.gs-item {
+  border: 1px solid rgba(110, 152, 206, 0.24);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(10, 18, 32, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gs-item.is-editing {
+  border-color: #43d7ff;
+  box-shadow: 0 0 0 1px rgba(67, 215, 255, 0.25);
+}
+
+.gs-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gs-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8f3ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-item-meta {
+  font-size: 11px;
+  color: #8fb1d4;
+  line-height: 1.4;
+}
+
+.gs-item-buttons {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gs-item-buttons button {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.gs-editor {
+  border: 1px solid rgba(67, 215, 255, 0.42);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(12, 26, 46, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gs-editor-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #e6f4ff;
+}
+
+.gs-badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(67, 215, 255, 0.16);
+  color: #79e5ff;
+}
+
+.gs-pick-banner {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(67, 215, 255, 0.75);
+  background: rgba(8, 18, 34, 0.94);
+  color: #e8f6ff;
+  font-size: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.gs-pick-banner button {
+  padding: 4px 10px;
+  font-size: 12px;
+}

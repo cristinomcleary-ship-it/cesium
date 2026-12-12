@@ -8,12 +8,18 @@ importers:
 
   .:
     dependencies:
+      '@cesium/engine':
+        specifier: 26.2.0
+        version: 26.2.0
       '@mlightcad/libredwg-web':
         specifier: ^0.7.9
         version: 0.7.9
       cesium:
         specifier: 1.144.0
         version: 1.144.0
+      clipper-lib:
+        specifier: 6.4.2
+        version: 6.4.2
       echarts:
         specifier: 6.1.0
         version: 6.1.0
@@ -558,6 +564,9 @@ packages:
   chokidar@3.6.0:
     resolution: {integrity: sha512-7VT13fmjotKpGipCW9JEQAusEPE+Ei8nl6/g4FBAmIm0GOOLMua9NDDo/DWp0ZAxCr3cPq5ZpBqmPAQgDda2Pw==}
     engines: {node: '>= 8.10.0'}
+
+  clipper-lib@6.4.2:
+    resolution: {integrity: sha512-knglhjQX5ihNj/XCIs6zCHrTemdvHY3LPZP9XB2nq2/3igyYMFueFXtfp84baJvEE+f8pO1ZS4UVeEgmLnAprQ==}
 
   commander@2.20.3:
     resolution: {integrity: sha512-GpVkmM8vF2vQUkj2LvZmD35JxeJOLCwJ9cUkugyk2nuhbv3+mJvpLYYt+0+USMxE+oj+ey/lJEnhZw75x/OMcQ==}
@@ -1180,6 +1189,8 @@ snapshots:
       readdirp: 3.6.0
     optionalDependencies:
       fsevents: 2.3.3
+
+  clipper-lib@6.4.2: {}
 
   commander@2.20.3: {}
 

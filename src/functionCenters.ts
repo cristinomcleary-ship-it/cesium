@@ -15,6 +15,7 @@ export type FunctionCenter = {
 export const FUNCTION_CENTERS: readonly FunctionCenter[] = [
   { id: 'data', title: '数据资源中心', description: '导入图纸、模型与空间数据', entries: [
     { tab: 'tiles', title: '倾斜摄影', keywords: '3D Tiles tileset 实景 摄影' },
+    { tab: 'gaussian-splats', title: '高斯泼溅', keywords: '3DGS SPZ PLY SPLAT 高斯 泼溅 点云' },
     { tab: 'cad', title: 'CAD 图纸', keywords: 'CAD DWG 图纸 导入 坐标' },
     { tab: 'models', title: '工程模型', keywords: 'GLB SKP BIM 素材 模型 导入' },
     { tab: 'gis', title: 'GIS 数据', keywords: 'GIS 地理 空间 数据 导入' },

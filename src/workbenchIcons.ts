@@ -9,6 +9,7 @@ const paths = {
   pipeline: '<path d="M3 7h7a5 5 0 0 1 5 5v5h6M3 11h7a1 1 0 0 1 1 1v5a4 4 0 0 0 4 4h6M3 5v8m18 2v8"/>',
   safety: '<path d="M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Z"/><path d="m8 12 3 3 5-6"/>',
   tiles: '<path d="m3 7 6-3 6 3 6-3v16l-6 3-6-3-6 3V7Zm6-3v16M15 7v16"/>',
+  splats: '<circle cx="8" cy="9" r="3"/><circle cx="16" cy="8" r="2.2"/><circle cx="14.5" cy="15.5" r="3.2"/><circle cx="7.5" cy="16.5" r="1.8"/>',
   gis: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
   video: '<rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',
   markup: '<path d="m4 16-1 5 5-1L20 8l-4-4L4 16Zm9-9 4 4M4 16l4 4"/>',

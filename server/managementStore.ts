@@ -186,7 +186,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    const direct=privateFile||rawRoots.some(x=>(lower+"/").startsWith(x))||lower.startsWith("/@fs/")&&!['/node_modules/','/src/','/ar_v2/web/'].some(x=>lower.startsWith('/@fs/'+process.cwd().replaceAll('\\','/').toLowerCase()+x));
    if(direct)throw new ManagementError(403,"RAW_STORAGE_FORBIDDEN","请通过受控资料或模型接口访问文件");
    const liveCameraRoute=/^\/api\/live-camera(?:s|-poses)(?:\/|$)/.test(path);
-   if(!liveCameraRoute&&!/^\/__(library|local_tiles|models|local_imagery|safety|diagnostics|engineering-components|underground-pipelines)(?:\/|$)/.test(path)){next();return;}
+   if(!liveCameraRoute&&!/^\/__(library|local_tiles|models|local_imagery|safety|diagnostics|engineering-components|underground-pipelines|gaussian-splats)(?:\/|$)/.test(path)){next();return;}
    sameOrigin(req);const actor=authenticate(req,legacyProjectId);setManagementActor(req,actor,()=>authenticate(req,legacyProjectId));if(path==="/__safety/events"){next();return;}const read=req.method==="GET"||req.method==="HEAD";
    if(path.startsWith("/__diagnostics/")){allow(actor,req.method==="POST"?"read":"admin");next();return;}
    if(actor.taskIds!==undefined){
@@ -197,6 +197,7 @@ export function createManagementStore(options:ManagementStoreOptions={}){
    if(liveCameraRoute){allow(actor,"media");if(!read)allow(actor,"resource");}
    else if(path.startsWith("/__underground-pipelines")){allow(actor,"models");allow(actor,"files");if(!read)allow(actor,"resource");}
    else if(path.startsWith("/__local_tiles")||path.startsWith("/__models")||path.startsWith("/__safety/models")||path.startsWith("/__safety/model-optimization")||path.startsWith("/__engineering-components"))allow(actor,read?"models":"admin");
+   else if(path.startsWith("/__gaussian-splats"))allow(actor,"models");
    else if(path.startsWith("/__local_imagery"))allow(actor,read?"models":"admin");
    else if(path.startsWith("/__safety"))allow(actor,read?"read":"field");
    else if(path.startsWith("/__library")){
