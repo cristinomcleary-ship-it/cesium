@@ -47,6 +47,8 @@ export type GaussianSplatsControllerOptions = {
   viewer: Viewer;
   root: HTMLElement;
   getContext: () => SplatContext | null;
+  /** The desktop restores saved splats after the initial camera and model scene settle. */
+  deferRestore?: boolean;
   /** Called after publication so the personal directory can bind this account before the first tile request. */
   getOverrides?: () => Record<string, boolean>;
   prepareRemoval?: (id: string) => (() => void) | undefined;
@@ -195,6 +197,7 @@ export class GaussianSplatsController {
   private pickRelease: (() => void) | null = null;
   private disposed = false;
   private initialized = false;
+  private restoreDeferred: boolean;
   private scope = new AbortController();
   private scopeKey = '';
   private refreshing?: Promise<void>;
@@ -212,6 +215,7 @@ export class GaussianSplatsController {
     this.viewer = options.viewer;
     this.root = options.root;
     this.options = options;
+    this.restoreDeferred = !!options.deferRestore;
     this.poseEditorHost = document.createElement('div');
     document.body.append(this.poseEditorHost);
     this.poseEditor = new PhotogrammetryEditor(this.viewer, this.poseEditorHost, {
@@ -355,7 +359,13 @@ export class GaussianSplatsController {
     this.setBusy(false);
     this.setStatus(!context ? '需要当前完整工程的模型查看权限。'
       : context.canEdit ? '可导入高斯模型，个人显隐仅影响当前账号。' : '当前账号可查看模型并设置个人显隐。');
-    if (context) void this.synchronize();
+    if (context && !this.restoreDeferred) void this.synchronize();
+  }
+
+  resumeRestore(): void {
+    if (!this.restoreDeferred || this.disposed) return;
+    this.restoreDeferred = false;
+    if (this.access() && !this.initialized && !this.busy) void this.synchronize();
   }
 
   private clearScope(): void {

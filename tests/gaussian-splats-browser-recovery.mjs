@@ -84,14 +84,22 @@ try {
       item.tileVisible.addEventListener(() => { tiles++; });
     });
     window.gs = new SplatApp.GaussianSplatsController({
+      deferRestore: true,
       viewer, root: document.getElementById('panel'), getContext: () => context, getOverrides: () => applied,
       onVisibilityChange: (id, visible) => { applied['gaussian-splat:' + id] = visible; },
       toast: message => messages.push(message),
     });
     window.field = name => document.querySelector('[data-gs="' + name + '"]');
     window.items = () => gs.getDisplayItems();
-    return gs.open();
   });
+  assert.equal(requests.length, 0, 'automatic loading waits for the initial scene');
+  await page.evaluate(async () => {
+    await gs.open(); // an explicit visit is allowed even before background restoration
+    gs.resumeRestore();
+    gs.resumeRestore();
+    if (gs.refreshing) await gs.refreshing;
+  });
+  assert.equal(requests.filter(r => r.path === '/__gaussian-splats/records').length, 1);
   const count = 1024, buffer = Buffer.alloc(count * 32);
   for (let n = 0; n < count; n++) {
     const at = n * 32;

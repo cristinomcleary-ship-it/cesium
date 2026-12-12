@@ -1744,6 +1744,7 @@ try {
 try {
   gaussianSplats = new GaussianSplatsController({
     viewer,
+    deferRestore: true,
     root: $('[data-panel="gaussian-splats"]'),
     getContext: () => managementWorkspace?.getGaussianSplatContext() ?? null,
     getOverrides: () => {
@@ -4293,12 +4294,14 @@ void projectLibrary.sceneReady.then(() => {
 });
 void sceneLibraryStartup.then(() => {
   if (viewer.isDestroyed()) return;
+  gaussianSplats?.resumeRestore();
   focusPresentationView();
   publishScenePresentation();
   renderLayers(); viewer.scene.requestRender();
   void ensureManagementWorkspace().then(() => renderWorkbenchMachinery()).catch(error => { const list = document.getElementById('workbenchMachineryObjects'); if (list) list.textContent = '施工机械初始化失败：' + (error instanceof Error ? error.message : String(error)); });
 }).catch(error => {
   pendingPresentationView = undefined;
+  gaussianSplats?.resumeRestore();
   scenePresentationError = `场景资料读取失败：${error instanceof Error ? error.message : String(error)}`;
   publishScenePresentation();
   toast(scenePresentationError, true);
